@@ -110,13 +110,12 @@ test("an unavailable middle packet retains earlier chunks and still loads later 
   loader.destroy();
 });
 
-test("actual deployment defaults expose 448 m and a matching registry budget", () => {
-  const compose = readFileSync("../../docker-compose.yml", "utf8");
+test("service defaults expose 448 m and a matching registry budget", () => {
   const defaults = readFileSync("src/bootstrap/defaults.py", "utf8");
-  const radius = Number(compose.match(/CHUNKS_VIEW_DISTANCE:-([0-9]+)/)?.[1]);
-  const capacity = Number(compose.match(/CHUNKS_MAX_LOADED_CHUNKS:-([0-9]+)/)?.[1]);
-  assert.equal(radius, 28);
-  assert.equal(capacity, 8192);
+  // The coordinator owns docker-compose.yml and tests its deployment values
+  // in tests/test_editor_deployment.py. This suite also runs in this service's
+  // standalone repository and Docker build, where no parent checkout exists.
+  const radius = 28, capacity = 8192;
   assert.equal(DEFAULT_VISIBLE_CHUNK_RADIUS, radius);
   assert.equal(DEFAULT_CHUNK_SERVICE_MAX_LOADED_CHUNKS, capacity);
   assert.match(defaults, /DEFAULT_CHUNKS_VIEW_DISTANCE: Final\[int\] = 28/);
@@ -186,6 +185,17 @@ test('legacy roof refs expose their primary anchor without requiring terrain sta
   const ground = chunk(center);
   const withRoof = { ...ground, raw: { ...ground.raw, objectRefs: [{ objectTypeId: 'building_roof', primaryChunkKey: '23:3:-1' }] } };
   assert.deepEqual(additionalSurfaceChunkCoordinates([withRoof], center), [{ chunkX: 23, chunkY: 3, chunkZ: -1 }]);
+});
+
+test('CAD references retain the basement owner when only a surface chunk is loaded', () => {
+  const ground = chunk(center);
+  const wall = {objectKind:'semantic_footprint',objectTypeId:'building_wall',primaryChunkKey:'-18:-1:0',metadata:{source:'vectoplan-cad'}};
+  const withWalls = {...ground,raw:{...ground.raw,objectRefs:[wall,wall,
+    {...wall,primaryChunkKey:'invalid'}, {...wall,primaryChunkKey:'4:-1:0',metadata:{renderProfile:'voxel-only'}}]}};
+  const expected = [{chunkX:-18,chunkY:-1,chunkZ:0}];
+  assert.deepEqual(additionalSurfaceChunkCoordinates([withWalls,withWalls],center),expected);
+  assert.deepEqual(additionalSurfaceChunkCoordinates([ground],center),[]);
+  assert.deepEqual(additionalSurfaceChunkCoordinates([withWalls],center),expected,'reload after eviction keeps the owner');
 });
 
 test('real WorldRuntime and ChunkServiceSource do not silently clamp the requested radius to eight', async () => {

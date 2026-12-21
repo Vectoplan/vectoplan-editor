@@ -1,6 +1,7 @@
 // src/frontend/runtime/world/chunk_registry.ts
 import { terrainBlockingBounds } from './terrain_surface';
 import { OrderedChunkKeys } from './ordered_chunk_keys';
+import { ChunkChangeJournal } from './chunk_change_journal';
 import type { ChunkApiRuntimeChunkContent } from "@api/chunk_api_models";
 import { CHUNK_API_AIR_CELL_VALUE } from "@api/chunk_api_models";
 import type { EditorLogger } from "@utils/logger";
@@ -138,6 +139,7 @@ export interface ChunkRegistryHandle {
   getChunkKeys(): readonly string[];
   /** Changes only when stored chunk content is replaced/evicted, not on reads. */
   getContentRevision(): number;
+  getContentChangesSince?(revision: number): { revision: number; keys: readonly string[]; reset: boolean };
   getVisibleChunkKeys(): readonly string[];
   getDirtyChunkKeys(): readonly string[];
   getFailedChunkKeys(): readonly string[];
@@ -584,6 +586,7 @@ export function createChunkRegistry(options?: CreateChunkRegistryOptions): Chunk
 
   let destroyed = false;
   let contentRevision = 0;
+  const contentChanges = new ChunkChangeJournal();
   let lastUpdatedAt: string | null = null;
 
   function assertAlive(action: string): void {
@@ -633,7 +636,7 @@ export function createChunkRegistry(options?: CreateChunkRegistryOptions): Chunk
 
         entries.delete(entry.chunkKey);
         loadedChunkKeys.delete(entry.chunkKey);
-        contentRevision += 1;
+        contentRevision = contentChanges.record(entry.chunkKey);
         dirtyChunkKeys.delete(entry.chunkKey);
         visibleChunkKeys.delete(entry.chunkKey);
         failedChunkKeys.delete(entry.chunkKey);
@@ -652,7 +655,7 @@ export function createChunkRegistry(options?: CreateChunkRegistryOptions): Chunk
 
         entries.delete(entry.chunkKey);
         loadedChunkKeys.delete(entry.chunkKey);
-        contentRevision += 1;
+        contentRevision = contentChanges.record(entry.chunkKey);
         dirtyChunkKeys.delete(entry.chunkKey);
         visibleChunkKeys.delete(entry.chunkKey);
         failedChunkKeys.delete(entry.chunkKey);
@@ -665,7 +668,7 @@ export function createChunkRegistry(options?: CreateChunkRegistryOptions): Chunk
   }
 
   function setEntry(entry: ChunkRegistryEntry): ChunkRegistryEntry {
-    if (entries.get(entry.chunkKey)?.chunk !== entry.chunk) contentRevision += 1;
+    if (entries.get(entry.chunkKey)?.chunk !== entry.chunk) contentRevision = contentChanges.record(entry.chunkKey);
     entries.set(entry.chunkKey, entry);
     loadedChunkKeys.add(entry.chunkKey);
     syncSetsFromEntry(entry);
@@ -804,7 +807,7 @@ export function createChunkRegistry(options?: CreateChunkRegistryOptions): Chunk
       const key = normalizeChunkKey(chunkKey);
       const deleted = entries.delete(key);
       loadedChunkKeys.delete(key);
-      if (deleted) contentRevision += 1;
+      if (deleted) contentRevision = contentChanges.record(key);
 
       dirtyChunkKeys.delete(key);
       visibleChunkKeys.delete(key);
@@ -823,7 +826,7 @@ export function createChunkRegistry(options?: CreateChunkRegistryOptions): Chunk
     clear(reason?: string): void {
       assertAlive("clear");
 
-      if (entries.size > 0) contentRevision += 1;
+      if (entries.size > 0) contentRevision = contentChanges.record(null);
       entries.clear();
       loadedChunkKeys.clear();
       dirtyChunkKeys.clear();
@@ -845,6 +848,7 @@ export function createChunkRegistry(options?: CreateChunkRegistryOptions): Chunk
     getContentRevision(): number {
       return contentRevision;
     },
+    getContentChangesSince(revision: number) { return contentChanges.since(revision); },
 
     getVisibleChunkKeys(): readonly string[] {
       assertAlive("getVisibleChunkKeys");

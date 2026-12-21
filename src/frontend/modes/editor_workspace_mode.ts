@@ -32,7 +32,7 @@ export const EDITOR_WORKSPACE_TOOL_DESCRIPTORS: readonly EditorWorkspaceToolDesc
   { tool: "sculpt", label: "Gelände formen", shortLabel: "Gelände", profile: "world", description: "Voxel und Gelände aus der Nähe modellieren." },
   { tool: "copy-paste", label: "Kopieren", shortLabel: "Kopieren", profile: "world", description: "Ausgewählte Weltbereiche kopieren und einsetzen." },
   { tool: "cut-paste", label: "Verschieben", shortLabel: "Verschieben", profile: "world", description: "Ausgewählte Weltbereiche verschieben." },
-  { tool: "tentacle", label: "Tentacle Straße", shortLabel: "Straße", profile: "shared", description: "Straßenpfade mit derselben Tentacle-Kernlogik in Ego- und Planungsansicht zeichnen." },
+  { tool: "tentacle", label: "Straßen und Brücken", shortLabel: "Straße", profile: "shared", description: "Straßenverlauf mit Platzhaltern für Brücken und Aufschüttungen zeichnen." },
   { tool: "parcel", label: "Grundstück", shortLabel: "Grundstück", profile: "planning", description: "Flurstücke und Projektgrenzen aus der Vogelperspektive bearbeiten." },
   { tool: "parcel-grid", label: "Baufeld", shortLabel: "Baufeld", profile: "planning", description: "Baufelder, Abstände und Raster auf dem Grundstück definieren." },
   { tool: "room", label: "Linien Brush", shortLabel: "Linien Brush", profile: "planning", description: "Gerade Segmente zu einer bearbeitbaren Gebäude-Baufläche verbinden." },

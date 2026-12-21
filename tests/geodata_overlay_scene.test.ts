@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 
 import { createGeodataOverlayScene } from "../src/frontend/render/geodata_overlay_scene";
+import { createRenderBudgetController } from '../src/frontend/render/render_budget';
 import type { RuntimeChunkContent } from "../src/frontend/runtime/world/chunk_content";
 import type { ChunkRegistryHandle } from "../src/frontend/runtime/world/chunk_registry";
 
@@ -285,6 +286,132 @@ function registryFor(chunks: Map<string, RuntimeChunkContent>, visible: () => st
 function boundary(scene: ReturnType<typeof createGeodataOverlayScene>): LineSegments2 {
   return scene.getGroup().getObjectByName("geodata_overlay_parcel-cache-test") as LineSegments2;
 }
+
+test('water surfaces use source widths, preserve parcel semantics, and invalidate/dispose with terrain',()=>{
+  const item={id:'watercourses',datasetId:'hochwassergefahren',tileKey:'0:0',releaseKey:'live-water',
+    renderMode:'surface-ribbons',semanticRole:'watercourse',classificationSource:true,
+    style:{color:'#3c91b5',surfaceWidth:6,verticalOffset:.12,sampleStep:.25},
+    source:{widthSources:['source-attribute'],hydraulicSimulation:false},
+    geometry:{type:'MultiLineString',dimensions:'world-xz',coordinates:[[[.6,.6],[1.4,.6]]],surfaceWidths:[12]}};
+  const waterArea={...item,id:'water-areas',datasetId:'flurstuecke',semanticRole:'water-area',renderMode:'water-polygons',
+    geometry:{type:'Triangles',dimensions:'world-xz',coordinates:[[[.6,.6],[1.4,.6],[.6,1.4]]]}};
+  const metadata={geodataOverlays:{schemaVersion:'geodata-overlays.v1',items:[item,waterArea]}};
+  let chunk=createChunk('water',[1,1,0,0,1,1,0,0],0,metadata);
+  const original=JSON.stringify(chunk.raw.metadata),cells=[...chunk.cells];
+  const chunks=new Map([[chunk.chunkKey,chunk]]),registry=registryFor(chunks);
+  const scene=createGeodataOverlayScene({parent:new THREE.Group()});
+  scene.syncFromRegistry(registry);
+  const river=scene.getGroup().getObjectByName('geodata_overlay_watercourses') as THREE.Mesh;
+  const area=scene.getGroup().getObjectByName('geodata_overlay_water-areas') as THREE.Mesh;
+  assert.ok(river?.isMesh&&area?.isMesh);
+  assert.ok(river.material instanceof THREE.MeshStandardMaterial);
+  river.geometry.computeBoundingBox();
+  assert.ok(Math.abs(river.geometry.boundingBox!.max.z-river.geometry.boundingBox!.min.z-12)<1e-5);
+  assert.equal(area.userData.semanticRole,'water-area');
+  assert.equal((area.material as THREE.MeshStandardMaterial).color.getHexString(),'3c91b5');
+  assert.equal(river.userData.affectsCollision,false);
+  assert.equal(river.userData.source.hydraulicSimulation,false);
+  scene.syncFromRegistry(registry);
+  assert.equal(scene.getGroup().getObjectByName(river.name),river);
+  let disposed=0;river.geometry.addEventListener('dispose',()=>disposed++);
+  chunk={...chunk,loadedAt:'water-edited',chunkRevision:2,cells:[1,1,1,1,1,1,1,1]};chunks.set(chunk.chunkKey,chunk);
+  scene.syncFromRegistry(registry);
+  assert.equal(disposed,1);
+  assert.equal(JSON.stringify(chunk.raw.metadata),original);
+  assert.deepEqual(cells,[1,1,0,0,1,1,0,0]);
+  scene.dispose();assert.equal(scene.getGroup().children.length,0);
+});
+
+test('river triangles sample their axis, stay level across the banks, and have no circular end caps',()=>{
+  const metadata={geodataOverlays:{schemaVersion:'geodata-overlays.v1',items:[{
+    id:'watercourses',datasetId:'hochwassergefahren',tileKey:'0:0',renderMode:'water-polygons',semanticRole:'watercourse',
+    style:{verticalOffset:.12},geometry:{type:'Triangles',dimensions:'world-xz',
+      coordinates:[[[0,0],[0,2],[2,2]],[[0,0],[2,2],[2,0]]],
+      heightSamples:[[[.5,.5],[.5,.5],[1.5,.5]],[[.5,.5],[1.5,.5],[1.5,.5]]]}}]}};
+  const chunk=createChunk('river-profile',[1,1,0,0,1,1,1,1],0,metadata);
+  const chunks=new Map([[chunk.chunkKey,chunk]]),scene=createGeodataOverlayScene({parent:new THREE.Group()});
+  scene.syncFromRegistry(registryFor(chunks));
+  const mesh=scene.getGroup().getObjectByName('geodata_overlay_watercourses') as THREE.Mesh;
+  const positions=mesh.geometry.getAttribute('position');
+  assert.equal(positions.count,6,'two corridor triangles, no discs');
+  for(let i=0;i<positions.count;i++) assert.ok(Math.abs(positions.getY(i)-1.12)<1e-5,'water does not climb the higher bank');
+  scene.dispose();
+});
+
+test('bridge decks are level above both banks, deduplicated across tiles, and disposed on edits',()=>{
+  const deck={id:'crossing-1',corners:[[.2,.2],[.2,1.8],[1.8,1.8],[1.8,.2]],
+    abutments:[[.5,.5],[1.5,1.5]],waterPoint:[.5,.5]};
+  const item={id:'bridge-placeholders',datasetId:'strassendaten',tileKey:'0:0',renderMode:'bridge-decks',semanticRole:'bridge-placeholder',
+    source:{surveyed:false,classification:'inferred-road-water-crossing'},style:{verticalOffset:.15},
+    geometry:{type:'BridgeDecks',dimensions:'world-xz',coordinates:[deck.corners],decks:[deck]}};
+  const metadata={geodataOverlays:{schemaVersion:'geodata-overlays.v1',items:[item,{...item,tileKey:'1:0'}]}};
+  let chunk=createChunk('bridge',[1,1,0,0,1,1,1,1],0,metadata);
+  const chunks=new Map([[chunk.chunkKey,chunk]]),scene=createGeodataOverlayScene({parent:new THREE.Group()});
+  const registry=registryFor(chunks);scene.syncFromRegistry(registry);
+  const mesh=scene.getGroup().getObjectByName('geodata_overlay_bridge-placeholders') as THREE.Mesh;
+  const positions=mesh.geometry.getAttribute('position');
+  assert.equal(positions.count,36,'one closed rectangular deck across two source tiles');
+  const ys=new Set(Array.from({length:positions.count},(_,i)=>positions.getY(i)));
+  assert.equal(ys.size,2,'level top and underside');
+  assert.ok(Math.min(...ys)>2,'underside clears the terrain-derived water');
+  assert.equal(mesh.userData.affectsCollision,false);
+  assert.equal(mesh.userData.source.surveyed,false);
+  scene.syncFromRegistry(registry);assert.equal(scene.getGroup().getObjectByName(mesh.name),mesh);
+  let disposed=0;mesh.geometry.addEventListener('dispose',()=>disposed++);
+  chunk={...chunk,loadedAt:'bridge-edit',chunkRevision:2,cells:Array(8).fill(1)};chunks.set(chunk.chunkKey,chunk);
+  scene.syncFromRegistry(registry);assert.equal(disposed,1);
+  const next=scene.getGroup().getObjectByName(mesh.name) as THREE.Mesh;
+  assert.ok(next.geometry.getAttribute('position').getY(0)>positions.getY(0));
+  scene.dispose();assert.equal(scene.getGroup().children.length,0);
+});
+
+test('a bridge waits for both abutments and appears when missing terrain arrives',()=>{
+  const deck={id:'crossing-missing',corners:[[.5,.2],[.5,.8],[3.5,.8],[3.5,.2]],
+    abutments:[[.5,.5],[3.5,.5]],waterPoint:[1.5,.5]};
+  const metadata={geodataOverlays:{schemaVersion:'geodata-overlays.v1',items:[{
+    id:'bridge-placeholders',datasetId:'strassendaten',tileKey:'0:0',renderMode:'bridge-decks',semanticRole:'bridge-placeholder',
+    geometry:{dimensions:'world-xz',coordinates:[deck.corners],decks:[deck]}}]}};
+  const chunk=createChunk('bridge-missing',[1,1,0,0,1,1,0,0],0,metadata);
+  const chunks=new Map([[chunk.chunkKey,chunk]]),scene=createGeodataOverlayScene({parent:new THREE.Group()});
+  const registry=registryFor(chunks);scene.syncFromRegistry(registry);
+  assert.equal(scene.getGroup().getObjectByName('geodata_overlay_bridge-placeholders'),undefined);
+  const neighbor=createChunk('bridge-arrival',[1,1,0,0,1,1,0,0],1);chunks.set(neighbor.chunkKey,neighbor);
+  scene.syncFromRegistry(registry);assert.ok(scene.getGroup().getObjectByName('geodata_overlay_bridge-placeholders'));
+  scene.dispose();
+});
+
+test('cooperative overlay preparation preserves the previous presentation and discards superseded or disposed work', async () => {
+  const original = createChunk('original', [1, 1, 0, 0, 0, 0, 0, 0], 0, parcelMetadata());
+  const chunks = new Map([[original.chunkKey, original]]), registry = registryFor(chunks);
+  const parent = new THREE.Group(), scene = createGeodataOverlayScene({ parent });
+  scene.syncFromRegistry(registry);
+  const oldBoundary = boundary(scene), oldSurface = scene.getGroup().userData.surfaceCellY;
+  chunks.set(original.chunkKey, createChunk('raised', [0, 0, 1, 1, 0, 0, 0, 0], 0, parcelMetadata()));
+  let resume: () => void = () => {};
+  const budget = { ...createRenderBudgetController(), checkpoint: () => new Promise<void>(resolve => { resume = resolve; }) };
+  const pending = scene.syncFromRegistryAsync(registry, 'interrupted', budget);
+  assert.equal(boundary(scene), oldBoundary);
+  assert.equal(scene.getGroup().userData.surfaceCellY, oldSurface);
+  // A synchronous edit invalidates the outstanding preparation. Its later
+  // continuation must not replace the newer surface or dispose its buffers.
+  chunks.set(original.chunkKey, createChunk('newest', [1, 1, 0, 0, 0, 0, 0, 0], 0, parcelMetadata(.75)));
+  scene.syncFromRegistry(registry);
+  const newestBoundary = boundary(scene);
+  resume(); await pending;
+  assert.equal(boundary(scene), newestBoundary);
+  chunks.set(original.chunkKey, original);
+  const complete = await scene.syncFromRegistryAsync(registry);
+  const reference = createGeodataOverlayScene({ parent: new THREE.Group() });
+  assert.deepEqual(complete, reference.syncFromRegistry(registry));
+  assert.deepEqual([...boundary(scene).geometry.getAttribute('instanceStart').data.array],
+    [...boundary(reference).geometry.getAttribute('instanceStart').data.array]);
+  chunks.set(original.chunkKey, createChunk('dispose-during-work', original.cells, 0, parcelMetadata()));
+  const disposing = scene.syncFromRegistryAsync(registry, 'disposing', budget);
+  scene.dispose(); resume(); await disposing;
+  assert.equal(scene.getSnapshot().status, 'disposed');
+  assert.equal(parent.children.length, 0);
+  reference.dispose();
+});
 
 test("retains parcel GPU buffers for unrelated terrain edits and upper building arrivals, but invalidates changed sampled heights", () => {
   const metadata = parcelMetadata();

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { RuntimeChunkContent } from "../src/frontend/runtime/world/chunk_content";
+import { collectSurfaceCells } from '../src/frontend/scene/chunk_map_overlay';
+import { createRuntimeChunkContent } from '../src/frontend/runtime/world/chunk_content';
 import {
   centeredChunkMapOffset,
   chunkMapCenterForZoomAnchor,
@@ -13,6 +15,22 @@ import {
   mergeChunkMapRoofs,
   parseChunkMapStructureRoofs,
 } from "../src/frontend/scene/chunk_map_geometry";
+
+test('map surface preparation reuses unchanged chunks and still resolves upper layers and removal', () => {
+  let reads = 0;
+  const lower = createRuntimeChunkContent({ chunkKey: '0:0:0', chunkX: 0, chunkY: 0, chunkZ: 0,
+    chunkSize: 2, cellSize: 1, cells: [1,0,0,0,0,0,0,0], palette: [{ cellValue: 1, blockTypeId: 'stone' }], stats: {} } as any);
+  const data = lower.cells;
+  const tracked = { ...lower, get cells() { reads++; return data; } };
+  const upper = { ...lower, chunkKey: '0:1:0', chunkY: 1 };
+  assert.equal(collectSurfaceCells([tracked])[0]?.y, 0);
+  const firstReads = reads;
+  assert.ok(firstReads > 0);
+  assert.equal(collectSurfaceCells([tracked, upper])[0]?.y, 2);
+  assert.equal(reads, firstReads, 'the hidden map must not scan old cell buffers again');
+  assert.equal(collectSurfaceCells([tracked])[0]?.y, 0, 'evicting upper data reveals the lower surface');
+  assert.deepEqual(collectSurfaceCells([]), []);
+});
 
 
 function chunk(

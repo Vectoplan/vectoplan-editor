@@ -1,0 +1,1242 @@
+{
+  "date": "2026-09-13",
+  "limits": "Observational local-browser measurements. Cameras, scene size, direct/embedded view, cache state and route durations differ. No isolated speedup factor or universal FPS guarantee. Full captures remain in the local session .tmp directory.",
+  "measurements": [
+    {
+      "label": "Ausgangsmessung",
+      "captureId": "perf_f34732d1847b4e2f",
+      "compiler": "not-recorded",
+      "entryAsset": null,
+      "startedAt": "2026-09-13T03:33:36.537Z",
+      "durationMs": 15000.3,
+      "sampleCount": 458,
+      "metrics": {
+        "averageFps": 30.39,
+        "averageFrameMs": 32.902,
+        "p95FrameMs": 106.3,
+        "p99FrameMs": 226.8,
+        "maxFrameMs": 400,
+        "longTaskCount": 16,
+        "longTaskTotalMs": 1440,
+        "longTaskMaxMs": 145
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 457,
+        "averageMs": 7.736152087527353,
+        "maximumMs": 21.111808,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 0.4,
+        "targetingMs": 1.312,
+        "environmentMs": 1.52,
+        "avatarsHudMs": 1.343,
+        "renderSubmitMs": 9.004,
+        "storeStreamMs": 0.087,
+        "cpuTotalMs": 13.673
+      },
+      "firstCamera": {
+        "x": 3.8478966500593907,
+        "y": 31.474552317404193,
+        "z": -52.50420120033141,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 3.8478966500593907,
+        "y": 31.474552317404193,
+        "z": -52.50420120033141,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        31.474552317404193,
+        31.474552317404193
+      ],
+      "firstRenderer": {
+        "drawCalls": 507,
+        "triangles": 529518,
+        "geometries": 905,
+        "textures": 30,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 856,
+        "drawingBufferHeight": 806
+      },
+      "lastRenderer": {
+        "drawCalls": 561,
+        "triangles": 606814,
+        "geometries": 933,
+        "textures": 30,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 856,
+        "drawingBufferHeight": 806
+      },
+      "firstWorld": {
+        "loadedChunks": 348,
+        "renderedChunks": 337,
+        "meshes": 1420,
+        "pendingChunkMeshes": 78,
+        "shadowCasters": 373
+      },
+      "lastWorld": {
+        "loadedChunks": 393,
+        "renderedChunks": 368,
+        "meshes": 1499,
+        "pendingChunkMeshes": 36,
+        "shadowCasters": 373
+      },
+      "firstTool": {
+        "active": false,
+        "tool": "",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v4 Ego, eingebettet",
+      "captureId": "perf_b4c4e8788cd54e2c",
+      "compiler": "not-recorded",
+      "entryAsset": null,
+      "startedAt": "2026-09-13T06:34:08.737Z",
+      "durationMs": 15002.9,
+      "sampleCount": 1083,
+      "metrics": {
+        "averageFps": 72.19,
+        "averageFrameMs": 13.853,
+        "p95FrameMs": 13.5,
+        "p99FrameMs": 26.8,
+        "maxFrameMs": 66.7,
+        "longTaskCount": 0,
+        "longTaskTotalMs": 0,
+        "longTaskMaxMs": 0
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 1082,
+        "averageMs": 7.2758037412199625,
+        "maximumMs": 39.45984,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 0.122,
+        "targetingMs": 0.321,
+        "environmentMs": 0.346,
+        "avatarsHudMs": 1.639,
+        "renderSubmitMs": 8.063,
+        "storeStreamMs": 0.052,
+        "cpuTotalMs": 10.548
+      },
+      "firstCamera": {
+        "x": 8,
+        "y": 4.620000000000001,
+        "z": 8,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 8,
+        "y": 4.620000000000001,
+        "z": 8,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        4.620000000000001,
+        4.620000000000001
+      ],
+      "firstRenderer": {
+        "drawCalls": 610,
+        "triangles": 443939,
+        "geometries": 646,
+        "textures": 19,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 856,
+        "drawingBufferHeight": 806
+      },
+      "lastRenderer": {
+        "drawCalls": 634,
+        "triangles": 475409,
+        "geometries": 668,
+        "textures": 18,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 856,
+        "drawingBufferHeight": 806
+      },
+      "firstWorld": {
+        "loadedChunks": 506,
+        "renderedChunks": 421,
+        "meshes": 1615,
+        "pendingChunkMeshes": 109,
+        "shadowCasters": 204
+      },
+      "lastWorld": {
+        "loadedChunks": 577,
+        "renderedChunks": 483,
+        "meshes": 1811,
+        "pendingChunkMeshes": 250,
+        "shadowCasters": 204
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "parcel",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v5 Ego, direkt",
+      "captureId": "perf_e42ba7b042d142c3",
+      "compiler": "vectoplan-render-artifact.v5",
+      "entryAsset": "main-DDhlXnue.js",
+      "startedAt": "2026-09-13T07:15:52.006Z",
+      "durationMs": 15009.4,
+      "sampleCount": 1116,
+      "metrics": {
+        "averageFps": 74.32,
+        "averageFrameMs": 13.455,
+        "p95FrameMs": 13.4,
+        "p99FrameMs": 13.5,
+        "maxFrameMs": 66.6,
+        "longTaskCount": 0,
+        "longTaskTotalMs": 0,
+        "longTaskMaxMs": 0
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 1115,
+        "averageMs": 4.578006443049325,
+        "maximumMs": 15.664128,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 0.143,
+        "targetingMs": 0.32,
+        "environmentMs": 0.454,
+        "avatarsHudMs": 1.459,
+        "renderSubmitMs": 5.256,
+        "storeStreamMs": 0.05,
+        "cpuTotalMs": 7.686
+      },
+      "firstCamera": {
+        "x": 8,
+        "y": 4.620000000000001,
+        "z": 8,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 8,
+        "y": 4.620000000000001,
+        "z": 8,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        4.620000000000001,
+        4.620000000000001
+      ],
+      "firstRenderer": {
+        "drawCalls": 337,
+        "triangles": 351543,
+        "geometries": 541,
+        "textures": 14,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 346,
+        "triangles": 420993,
+        "geometries": 453,
+        "textures": 14,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 391,
+        "renderedChunks": 320,
+        "meshes": 1345,
+        "pendingChunkMeshes": 91,
+        "shadowCasters": 204
+      },
+      "lastWorld": {
+        "loadedChunks": 459,
+        "renderedChunks": 421,
+        "meshes": 1673,
+        "pendingChunkMeshes": 102,
+        "shadowCasters": 204
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "parcel",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v5 Planung vor Gebäude-Worker",
+      "captureId": "perf_60da238f353c4461",
+      "compiler": "vectoplan-render-artifact.v5",
+      "entryAsset": "main-DDhlXnue.js",
+      "startedAt": "2026-09-13T07:18:41.032Z",
+      "durationMs": 15003,
+      "sampleCount": 589,
+      "metrics": {
+        "averageFps": 39.26,
+        "averageFrameMs": 25.472,
+        "p95FrameMs": 80,
+        "p99FrameMs": 253.3,
+        "maxFrameMs": 1040.2,
+        "longTaskCount": 43,
+        "longTaskTotalMs": 6205,
+        "longTaskMaxMs": 1052
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 588,
+        "averageMs": 6.626075863945573,
+        "maximumMs": 65.611776,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 1.059,
+        "targetingMs": 0.191,
+        "environmentMs": 0.299,
+        "avatarsHudMs": 1.954,
+        "renderSubmitMs": 8.733,
+        "storeStreamMs": 0.339,
+        "cpuTotalMs": 12.578
+      },
+      "firstCamera": {
+        "x": 21.14550832711707,
+        "y": 27.207501869789485,
+        "z": -7.8901899080649365,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 158.1455320337056,
+        "y": 94.37795049285344,
+        "z": 34.070590270159215,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        27.207501869789485,
+        131.86845951416973
+      ],
+      "firstRenderer": {
+        "drawCalls": 684,
+        "triangles": 893373,
+        "geometries": 1068,
+        "textures": 26,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 331,
+        "triangles": 600367,
+        "geometries": 717,
+        "textures": 30,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 1143,
+        "renderedChunks": 506,
+        "meshes": 1951,
+        "pendingChunkMeshes": 110,
+        "shadowCasters": 225
+      },
+      "lastWorld": {
+        "loadedChunks": 1303,
+        "renderedChunks": 507,
+        "meshes": 1903,
+        "pendingChunkMeshes": 256,
+        "shadowCasters": 37
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v6 Planung mit Gebäude-Worker",
+      "captureId": "perf_19428eb9513a4be2",
+      "compiler": "vectoplan-render-artifact.v6",
+      "entryAsset": "main-DqTbrx3k.js",
+      "startedAt": "2026-09-13T07:42:27.292Z",
+      "durationMs": 15007,
+      "sampleCount": 1105,
+      "metrics": {
+        "averageFps": 73.72,
+        "averageFrameMs": 13.565,
+        "p95FrameMs": 13.5,
+        "p99FrameMs": 13.7,
+        "maxFrameMs": 66.7,
+        "longTaskCount": 1,
+        "longTaskTotalMs": 67,
+        "longTaskMaxMs": 67
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 1104,
+        "averageMs": 5.416434086956524,
+        "maximumMs": 14.081024,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 0.984,
+        "targetingMs": 0.126,
+        "environmentMs": 0.122,
+        "avatarsHudMs": 2.05,
+        "renderSubmitMs": 4.972,
+        "storeStreamMs": 0.043,
+        "cpuTotalMs": 8.302
+      },
+      "firstCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        27.207501869789485,
+        27.207501869789485
+      ],
+      "firstRenderer": {
+        "drawCalls": 543,
+        "triangles": 588178,
+        "geometries": 906,
+        "textures": 18,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 576,
+        "triangles": 650016,
+        "geometries": 892,
+        "textures": 18,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 862,
+        "renderedChunks": 490,
+        "meshes": 1927,
+        "pendingChunkMeshes": 188,
+        "shadowCasters": 280
+      },
+      "lastWorld": {
+        "loadedChunks": 920,
+        "renderedChunks": 488,
+        "meshes": 1920,
+        "pendingChunkMeshes": 119,
+        "shadowCasters": 280
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v6 Zoom vor Übergangsbudget",
+      "captureId": "perf_25cfc3b7e5394bce",
+      "compiler": "vectoplan-render-artifact.v6",
+      "entryAsset": "main-DqTbrx3k.js",
+      "startedAt": "2026-09-13T07:43:23.808Z",
+      "durationMs": 15014.9,
+      "sampleCount": 848,
+      "metrics": {
+        "averageFps": 56.47,
+        "averageFrameMs": 17.708,
+        "p95FrameMs": 39.9,
+        "p99FrameMs": 80,
+        "maxFrameMs": 133.3,
+        "longTaskCount": 8,
+        "longTaskTotalMs": 639,
+        "longTaskMaxMs": 132
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 847,
+        "averageMs": 7.546903726092085,
+        "maximumMs": 142.119936,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 1.757,
+        "targetingMs": 0.425,
+        "environmentMs": 0.213,
+        "avatarsHudMs": 0.801,
+        "renderSubmitMs": 9.725,
+        "storeStreamMs": 0.073,
+        "cpuTotalMs": 12.998
+      },
+      "firstCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        27.207501869789485,
+        234.4030010482879
+      ],
+      "firstRenderer": {
+        "drawCalls": 548,
+        "triangles": 696094,
+        "geometries": 863,
+        "textures": 18,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 426,
+        "triangles": 493515,
+        "geometries": 789,
+        "textures": 23,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 1100,
+        "renderedChunks": 488,
+        "meshes": 1898,
+        "pendingChunkMeshes": 80,
+        "shadowCasters": 280
+      },
+      "lastWorld": {
+        "loadedChunks": 1162,
+        "renderedChunks": 508,
+        "meshes": 1893,
+        "pendingChunkMeshes": 225,
+        "shadowCasters": 280
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v6 weite Planungsansicht mit Übergangsbudget",
+      "captureId": "perf_30edf5a51b3e468a",
+      "compiler": "vectoplan-render-artifact.v6",
+      "entryAsset": null,
+      "startedAt": "2026-09-13T07:55:50.156Z",
+      "durationMs": 15003.7,
+      "sampleCount": 709,
+      "metrics": {
+        "averageFps": 47.3,
+        "averageFrameMs": 21.142,
+        "p95FrameMs": 40,
+        "p99FrameMs": 53.4,
+        "maxFrameMs": 93.3,
+        "longTaskCount": 1,
+        "longTaskTotalMs": 63,
+        "longTaskMaxMs": 63
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 706,
+        "averageMs": 10.311745133144473,
+        "maximumMs": 23.015424,
+        "skippedCount": 2,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 2.474,
+        "targetingMs": 0.68,
+        "environmentMs": 0.248,
+        "avatarsHudMs": 0.151,
+        "renderSubmitMs": 14.395,
+        "storeStreamMs": 0.069,
+        "cpuTotalMs": 18.022
+      },
+      "firstCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 224.47957871428721,
+        "y": 234.4030010482879,
+        "z": -253.67885876972514,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        27.207501869789485,
+        234.4030010482879
+      ],
+      "firstRenderer": {
+        "drawCalls": 548,
+        "triangles": 679438,
+        "geometries": 997,
+        "textures": 15,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 1200,
+        "triangles": 1672147,
+        "geometries": 1726,
+        "textures": 20,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 936,
+        "renderedChunks": 489,
+        "meshes": 1903,
+        "pendingChunkMeshes": 63,
+        "shadowCasters": 280
+      },
+      "lastWorld": {
+        "loadedChunks": 1002,
+        "renderedChunks": 530,
+        "meshes": 2003,
+        "pendingChunkMeshes": 256,
+        "shadowCasters": 0
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v6 mit Detailregelung, Planung stationär",
+      "captureId": "perf_d149a350d4384692",
+      "compiler": "vectoplan-render-artifact.v6",
+      "entryAsset": "main-CcqJgU5e.js",
+      "startedAt": "2026-09-13T08:02:09.997Z",
+      "durationMs": 15000.6,
+      "sampleCount": 1101,
+      "metrics": {
+        "averageFps": 73.39,
+        "averageFrameMs": 13.626,
+        "p95FrameMs": 13.5,
+        "p99FrameMs": 26.7,
+        "maxFrameMs": 39.9,
+        "longTaskCount": 0,
+        "longTaskTotalMs": 0,
+        "longTaskMaxMs": 0
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 1100,
+        "averageMs": 5.5479042327272765,
+        "maximumMs": 17.160192,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 1.58,
+        "targetingMs": 0.131,
+        "environmentMs": 0.312,
+        "avatarsHudMs": 1.953,
+        "renderSubmitMs": 5.87,
+        "storeStreamMs": 0.048,
+        "cpuTotalMs": 9.898
+      },
+      "firstCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        27.207501869789485,
+        27.207501869789485
+      ],
+      "firstRenderer": {
+        "drawCalls": 556,
+        "triangles": 703424,
+        "geometries": 1007,
+        "textures": 17,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 556,
+        "triangles": 716384,
+        "geometries": 1007,
+        "textures": 17,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 930,
+        "renderedChunks": 492,
+        "meshes": 1922,
+        "pendingChunkMeshes": 36,
+        "shadowCasters": 280
+      },
+      "lastWorld": {
+        "loadedChunks": 1046,
+        "renderedChunks": 492,
+        "meshes": 1919,
+        "pendingChunkMeshes": 82,
+        "shadowCasters": 280
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v6 mit Detailregelung, weite Planungsansicht",
+      "captureId": "perf_af214cd6ded94ac6",
+      "compiler": "vectoplan-render-artifact.v6",
+      "entryAsset": "main-CcqJgU5e.js",
+      "startedAt": "2026-09-13T08:03:09.331Z",
+      "durationMs": 15031.9,
+      "sampleCount": 652,
+      "metrics": {
+        "averageFps": 43.42,
+        "averageFrameMs": 23.031,
+        "p95FrameMs": 40,
+        "p99FrameMs": 40.2,
+        "maxFrameMs": 66.7,
+        "longTaskCount": 1,
+        "longTaskTotalMs": 64,
+        "longTaskMaxMs": 64
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 651,
+        "averageMs": 11.932481671274974,
+        "maximumMs": 25.826304,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 2.417,
+        "targetingMs": 0.733,
+        "environmentMs": 0.293,
+        "avatarsHudMs": 0.075,
+        "renderSubmitMs": 17.011,
+        "storeStreamMs": 0.073,
+        "cpuTotalMs": 20.605
+      },
+      "firstCamera": {
+        "x": 224.47957871428721,
+        "y": 234.4030010482879,
+        "z": -253.67885876972514,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 224.47957871428721,
+        "y": 234.4030010482879,
+        "z": -253.67885876972514,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        234.4030010482879,
+        234.4030010482879
+      ],
+      "firstRenderer": {
+        "drawCalls": 1268,
+        "triangles": 1876350,
+        "geometries": 1786,
+        "textures": 22,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 1539,
+        "triangles": 2246464,
+        "geometries": 2018,
+        "textures": 22,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 1278,
+        "renderedChunks": 580,
+        "meshes": 2110,
+        "pendingChunkMeshes": 254,
+        "shadowCasters": 0
+      },
+      "lastWorld": {
+        "loadedChunks": 1326,
+        "renderedChunks": 703,
+        "meshes": 2465,
+        "pendingChunkMeshes": 256,
+        "shadowCasters": 0
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "v6 mit Detailregelung, Rückkehr in Nahansicht",
+      "captureId": "perf_665a1de424924b3c",
+      "compiler": "vectoplan-render-artifact.v6",
+      "entryAsset": "main-CcqJgU5e.js",
+      "startedAt": "2026-09-13T08:03:52.212Z",
+      "durationMs": 15001.4,
+      "sampleCount": 1061,
+      "metrics": {
+        "averageFps": 70.53,
+        "averageFrameMs": 14.178,
+        "p95FrameMs": 13.7,
+        "p99FrameMs": 26.8,
+        "maxFrameMs": 106.7,
+        "longTaskCount": 2,
+        "longTaskTotalMs": 204,
+        "longTaskMaxMs": 111
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 1060,
+        "averageMs": 5.0035667622641595,
+        "maximumMs": 21.779456,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 1.499,
+        "targetingMs": 0.176,
+        "environmentMs": 0.258,
+        "avatarsHudMs": 2.894,
+        "renderSubmitMs": 5.248,
+        "storeStreamMs": 0.066,
+        "cpuTotalMs": 10.147
+      },
+      "firstCamera": {
+        "x": 224.47957871428721,
+        "y": 234.4030010482879,
+        "z": -253.67885876972514,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        27.207501869789485,
+        234.4030010482879
+      ],
+      "firstRenderer": {
+        "drawCalls": 1634,
+        "triangles": 2418920,
+        "geometries": 2128,
+        "textures": 22,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 428,
+        "triangles": 551001,
+        "geometries": 832,
+        "textures": 22,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 1421,
+        "renderedChunks": 751,
+        "meshes": 2625,
+        "pendingChunkMeshes": 180,
+        "shadowCasters": 0
+      },
+      "lastWorld": {
+        "loadedChunks": 1421,
+        "renderedChunks": 494,
+        "meshes": 1909,
+        "pendingChunkMeshes": 162,
+        "shadowCasters": 280
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "Auslieferungsbuild, weite Planungsansicht",
+      "captureId": "perf_168baa16745741d7",
+      "compiler": "vectoplan-render-artifact.v6",
+      "entryAsset": "main-BLOwjhIo.js",
+      "startedAt": "2026-09-13T08:12:41.745Z",
+      "durationMs": 15005.3,
+      "sampleCount": 714,
+      "metrics": {
+        "averageFps": 47.55,
+        "averageFrameMs": 21.031,
+        "p95FrameMs": 40,
+        "p99FrameMs": 53.3,
+        "maxFrameMs": 120.2,
+        "longTaskCount": 3,
+        "longTaskTotalMs": 194,
+        "longTaskMaxMs": 84
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 712,
+        "averageMs": 10.611883146067429,
+        "maximumMs": 24.982528,
+        "skippedCount": 0,
+        "discardedCount": 2,
+        "unresolvedCount": 2,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 2.061,
+        "targetingMs": 0.455,
+        "environmentMs": 0.3,
+        "avatarsHudMs": 0.089,
+        "renderSubmitMs": 15.046,
+        "storeStreamMs": 0.062,
+        "cpuTotalMs": 18.017
+      },
+      "firstCamera": {
+        "x": 224.47957871428721,
+        "y": 234.4030010482879,
+        "z": -253.67885876972514,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 224.47957871428721,
+        "y": 234.4030010482879,
+        "z": -253.67885876972514,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        234.4030010482879,
+        234.4030010482879
+      ],
+      "firstRenderer": {
+        "drawCalls": 1083,
+        "triangles": 1089101,
+        "geometries": 1116,
+        "textures": 20,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 1344,
+        "triangles": 1930172,
+        "geometries": 1919,
+        "textures": 22,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 782,
+        "renderedChunks": 495,
+        "meshes": 1900,
+        "pendingChunkMeshes": 256,
+        "shadowCasters": 0
+      },
+      "lastWorld": {
+        "loadedChunks": 850,
+        "renderedChunks": 622,
+        "meshes": 2256,
+        "pendingChunkMeshes": 189,
+        "shadowCasters": 0
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    },
+    {
+      "label": "Auslieferungsbuild, Rückkehr",
+      "captureId": "perf_7d1336c28d524f31",
+      "compiler": "vectoplan-render-artifact.v6",
+      "entryAsset": "main-BLOwjhIo.js",
+      "startedAt": "2026-09-13T08:13:26.922Z",
+      "durationMs": 15009.7,
+      "sampleCount": 1087,
+      "metrics": {
+        "averageFps": 72.2,
+        "averageFrameMs": 13.851,
+        "p95FrameMs": 13.5,
+        "p99FrameMs": 26.7,
+        "maxFrameMs": 106.7,
+        "longTaskCount": 1,
+        "longTaskTotalMs": 94,
+        "longTaskMaxMs": 94
+      },
+      "gpu": {
+        "supported": true,
+        "failed": false,
+        "sampleCount": 1086,
+        "averageMs": 5.33751702394107,
+        "maximumMs": 16.273408,
+        "skippedCount": 0,
+        "discardedCount": 1,
+        "unresolvedCount": 1,
+        "disjointCount": 0,
+        "error": null
+      },
+      "cpu": {
+        "cameraPhysicsMs": 1.363,
+        "targetingMs": 0.115,
+        "environmentMs": 0.236,
+        "avatarsHudMs": 1.889,
+        "renderSubmitMs": 5.545,
+        "storeStreamMs": 0.053,
+        "cpuTotalMs": 9.205
+      },
+      "firstCamera": {
+        "x": 224.47957871428721,
+        "y": 234.4030010482879,
+        "z": -253.67885876972514,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "lastCamera": {
+        "x": 30.14244197890461,
+        "y": 27.207501869789485,
+        "z": -18.76561448348849,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "cameraYRange": [
+        27.207501869789485,
+        234.4030010482879
+      ],
+      "firstRenderer": {
+        "drawCalls": 1478,
+        "triangles": 2181292,
+        "geometries": 2086,
+        "textures": 22,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "lastRenderer": {
+        "drawCalls": 496,
+        "triangles": 594327,
+        "geometries": 866,
+        "textures": 22,
+        "pixelRatio": 1,
+        "drawingBufferWidth": 882,
+        "drawingBufferHeight": 912
+      },
+      "firstWorld": {
+        "loadedChunks": 993,
+        "renderedChunks": 696,
+        "meshes": 2475,
+        "pendingChunkMeshes": 56,
+        "shadowCasters": 0
+      },
+      "lastWorld": {
+        "loadedChunks": 1049,
+        "renderedChunks": 490,
+        "meshes": 1908,
+        "pendingChunkMeshes": 166,
+        "shadowCasters": 280
+      },
+      "firstTool": {
+        "active": true,
+        "tool": "storey",
+        "draftPresent": false,
+        "pendingGeneration": false,
+        "busy": false,
+        "clipboardPhase": "",
+        "clipboardCells": 0,
+        "clipboardGizmoHandles": 0
+      },
+      "maxPendingCommands": 0,
+      "maxPlaceIntents": 0,
+      "maxRemoveIntents": 0
+    }
+  ]
+}

@@ -42,6 +42,7 @@ export interface LineBrushQuickSettingsOptions {
   readonly onStoreyScopeChange?: (scope: StoreyTargetScope) => void;
   readonly onContourChange?: (key: string) => void;
   readonly onPreserveRoofChange?: (preserve: boolean) => void;
+  readonly onAutomaticPlan?: () => Promise<void>;
   readonly onGenerate: (request: LineBrushBuildingGenerationRequest) => void | Promise<void>;
   readonly onMarketplaceOpen?: (
     url: string,
@@ -176,7 +177,7 @@ export function createLineBrushQuickSettings(
       <button type="button" class="editor-line-brush-quick-settings__library" data-line-brush-library-open>
         <span aria-hidden="true">▦</span><b>Muster aus Bibliothek</b>
       </button>
-      <button type="button" class="editor-line-brush-quick-settings__generate" data-line-brush-generate>Bestätigen</button>
+      <button type="button" class="editor-line-brush-quick-settings__generate" data-line-brush-generate>Fertig</button>
     </div>
   `;
 
@@ -281,9 +282,10 @@ export function createLineBrushQuickSettings(
     storeyHeight.textContent = storeyEditing.defaultHeightMeters === undefined ? current.storeyHeightLabel
       : `${storeyEditing.defaultHeightMeters.toFixed(3).replace(".", ",")} m`;
     totalHeight.textContent = `${(storeyEditing.totalHeightMeters ?? effectiveStoreyCount * current.storeyHeightMeters).toFixed(3).replace(".", ",")} m`;
-    generateButton.disabled = !current.canGenerate || busy;
-    generateButton.textContent = busy ? "Wird verarbeitet …" : current.canGenerate
-      ? "Bestätigen"
+    const auto=!!options.onAutomaticPlan && !!element.querySelector(".ap[data-auto]");
+    generateButton.disabled = (!current.canGenerate && !auto) || busy;
+    generateButton.textContent = busy ? "Wird verarbeitet …" : (current.canGenerate || auto)
+      ? "Fertig"
       : "Vorlage zuerst installieren";
   };
 
@@ -529,14 +531,19 @@ export function createLineBrushQuickSettings(
   element.querySelector("[data-line-brush-library-open]")?.addEventListener("click", () => {
     void openLibrary();
   });
+  element.addEventListener("vp-plan-updated",renderMain);
   generateButton.addEventListener("click", async () => {
     if (generating || storeyEditing.busy === true) return;
     generating = true;
     element.dataset.generating = "true";
     renderMain();
     try {
-      const request = createLineBrushBuildingGenerationRequest(state, catalog);
-      await options.onGenerate(request);
+      if(options.onAutomaticPlan && element.querySelector(".ap[data-auto]")){
+        await options.onAutomaticPlan();
+      }else{
+        const request = createLineBrushBuildingGenerationRequest(state, catalog);
+        await options.onGenerate(request);
+      }
     } catch (error) {
       options.onError?.(error, "generate");
     } finally {
@@ -581,6 +588,7 @@ export function createLineBrushQuickSettings(
       }
       renderMain();
       element.hidden = false;
+      element.dispatchEvent(new Event("vp-brush-open"));
       options.root.dataset.editorLineBrushSettingsOpen = "true";
     },
     close,

@@ -5,10 +5,22 @@ import { sampleCellAtLocalCoordinates } from '../src/frontend/runtime/world/chun
 import { terrainCellShape, terrainCellTriangles, terrainHeightAt, terrainBlockingBounds, intersectTerrainCell, type TerrainCellShape } from '../src/frontend/runtime/world/terrain_surface';
 import { trimTerrainSurfaceCells } from '../src/frontend/scene/terrain_surface_geometry';
 import { raycastFromOriginDirection } from '../src/frontend/targeting/raycast';
-import { createTerrainOsmOverlay, osmGeometryUvs, osmTilePoint, osmWorldTilePoint, TERRAIN_OSM_ZOOM } from '../src/frontend/scene/terrain_osm_overlay';
+import { createTerrainOsmOverlay, projectMapFrame, osmGeometryUvs, osmTilePoint, osmWorldTilePoint, TERRAIN_OSM_ZOOM } from '../src/frontend/scene/terrain_osm_overlay';
 import * as THREE from 'three';
 import berlin from './fixtures/berlin_terrain_cut_cells.json';
 import { createBlockCollisionQuery } from '../src/frontend/runtime/physics/block_collision_query';
+
+test('project-only map uses local metres east and north without any parcel', () => {
+  const frame = projectMapFrame(new URLSearchParams('lon=11.576124&lat=48.137154'))!;
+  const [x,y] = osmWorldTilePoint(0, 0, frame);
+  const [tx,ty] = osmTilePoint(11.576124, 48.137154, TERRAIN_OSM_ZOOM);
+  assert.ok(Math.hypot(tx-x, ty-y) < 1e-8);
+  const [east, north] = osmWorldTilePoint(50, 50, frame);
+  assert.ok(east > x && north < y && Math.abs(east-x-(y-north)) < .01);
+  for (const query of ['lat=48','lon=11&lat=', 'lon=0&lat=0.00002','lon=181&lat=48','lon=11&lat=89']) {
+    assert.equal(projectMapFrame(new URLSearchParams(query)), null);
+  }
+});
 
 function chunkFixture(): RuntimeChunkContent {
   const size=4,cells=Array(size**3).fill(0);
@@ -18,6 +30,54 @@ function chunkFixture(): RuntimeChunkContent {
     paletteByCellValue:new Map([[1,entry]]),raw:{metadata:{terrainSurface:{schemaVersion:'terrain-cut-cells.v1',cornerHeights:Array.from({length:25},(_,i)=>2.2+(i%5)*.1)}}}} as unknown as RuntimeChunkContent;
 }
 const shape:TerrainCellShape={x:0,y:0,z:0,heights:[.2,.8,.8,.2]};
+
+test('steep terrain remains a complete surface across vertical chunks and hides internal cut faces',()=>{
+  const base=chunkFixture(),size=4;
+  const height=(x:number)=>.2+3.2*x;
+  const occupied=(x:number,y:number,z:number)=>x>=0&&x<size&&z>=0&&z<size&&y>=0&&y<Math.ceil(height(x+1));
+  let area=0,triangles=0;
+  for(let cy=0;cy<4;cy++) {
+    const corners=Array.from({length:25},(_,i)=>height(i%5));
+    const chunk={...base,chunkY:cy,cells:Array.from({length:64},(_,i)=>occupied(i%4,cy*4+Math.floor(i/4)%4,Math.floor(i/16))?1:0),
+      raw:{metadata:{terrainSurface:{schemaVersion:'terrain-cut-cells.v1',cornerHeights:corners}}}} as RuntimeChunkContent;
+    const mesh=trimTerrainSurfaceCells(chunk,occupied);
+    for(const part of mesh.surfaces){
+      const p=part.geometry.getAttribute('position');
+      for(let i=0;i<p.count;i+=3){
+        if([i,i+1,i+2].every(j=>Math.abs(p.getY(j)-height(p.getX(j)))<1e-5)) {
+          area+=Math.abs((p.getX(i+1)-p.getX(i))*(p.getZ(i+2)-p.getZ(i))-(p.getZ(i+1)-p.getZ(i))*(p.getX(i+2)-p.getX(i)))/2;
+          triangles++;
+        } else {
+          // Only outer world walls/floor remain, never internal cube fins.
+          assert.ok([0,4].some(edge=>[i,i+1,i+2].every(j=>Math.abs(p.getX(j)-edge)<1e-6||Math.abs(p.getZ(j)-edge)<1e-6))
+            || [i,i+1,i+2].every(j=>p.getY(j)===0));
+        }
+      }
+      part.geometry.dispose();
+    }
+  }
+  assert.ok(triangles>32);assert.ok(Math.abs(area-16)<1e-5,`projected surface area ${area}`);
+});
+
+test('surface normals use the shared DGM field and mining still exposes a closed side',()=>{
+  const base=chunkFixture(),n=new THREE.Vector3(-.1,1,0).normalize();
+  const chunk={...base,raw:{metadata:{terrainSurface:{...base.raw.metadata.terrainSurface as object,
+    cornerNormals:Array.from({length:25},()=>n.toArray()).flat()}}}} as RuntimeChunkContent;
+  const built=trimTerrainSurfaceCells(chunk);
+  for(const part of built.surfaces){
+    const p=part.geometry.getAttribute('position'),normals=part.geometry.getAttribute('normal');
+    for(let i=0;i<p.count;i++) if(Math.abs(p.getY(i)-(2.2+p.getX(i)*.1))<1e-5)
+      if(normals.getY(i)>0) assert.ok(Math.abs(normals.getX(i)-n.x)<1e-6);
+    part.geometry.dispose();
+  }
+  const removed={...chunk,cells:chunk.cells.map((v,i)=>i===9?0:v)};
+  const mined=trimTerrainSurfaceCells(removed);
+  assert.ok(mined.surfaces.some(part=>{
+    const p=part.geometry.getAttribute('position'),n=part.geometry.getAttribute('normal');
+    return Array.from({length:p.count},(_,i)=>i).some(i=>p.getX(i)===1&&p.getY(i)>2&&n.getX(i)>.9);
+  }));
+  mined.surfaces.forEach(part=>part.geometry.dispose());
+});
 
 test('cut terrain closes a wedge with the exact continuous volume',()=>{
   let volume=0;
@@ -124,6 +184,46 @@ test('OSM UVs retain centimetre detail at Berlin latitude and agree at chunk sea
   assert.deepEqual(Array.from(adjacent),Array.from(uv.slice(4)));
   assert.equal(TERRAIN_OSM_ZOOM,19);
   a.dispose();neighbour.dispose();
+});
+
+test('project-only ground reuses cached tiles on terrain arrival, then releases the flat meshes',async()=>{
+  const original={document:globalThis.document,window:globalThis.window,Image:globalThis.Image};
+  class Element {
+    style={};dataset={};childNodes:any[]=[];
+    append(...children:any[]){this.childNodes.push(...children);}
+    replaceChildren(){this.childNodes.length=0;}
+    addEventListener(){} remove(){}
+  }
+  class Raster {
+    onload:Function|null=null;
+    set src(url:string){queueMicrotask(()=>this.onload?.());}
+  }
+  Object.assign(globalThis,{document:{createElement:()=>new Element()},window:{setTimeout,clearTimeout},Image:Raster});
+  let overlay:ReturnType<typeof createTerrainOsmOverlay>|undefined;
+  try {
+    const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(45,1,.05,500);
+    camera.position.set(0,60,-10);camera.lookAt(0,1,0);
+    const frame=projectMapFrame(new URLSearchParams('lon=11.576124&lat=48.137154'))!;
+    let meshes: THREE.Mesh[]=[];
+    const placeholder={...frame,centralMeridianDegrees:0,storageOrigin:{x:0,z:0}};
+    overlay=createTerrainOsmOverlay({host:new Element() as any,scene,projectFrame:frame,
+      getFrame:()=>placeholder,getCamera:()=>camera,getMeshes:()=>meshes});
+    await new Promise(resolve=>setImmediate(resolve));
+    const flat=[...scene.children] as THREE.Mesh[];
+    assert.ok(flat.length>0&&flat.length<=25);
+    assert.ok(flat.every(tile=>tile.position.y===1 && tile.userData.terrainOsmOverlay));
+    assert.equal((flat[0].material as THREE.Material).polygonOffsetFactor,0);
+    const ground=new THREE.Mesh(new THREE.PlaneGeometry(90,90).rotateX(-Math.PI/2));
+    ground.position.y=1; scene.add(ground); meshes=[ground];
+    overlay.update();
+    assert.ok(flat.every(tile=>!tile.parent));
+    assert.ok(ground.children.some(layer=>flat.some(tile=>tile.material===(layer as THREE.Mesh).material)));
+    meshes=[];overlay.update();
+    assert.equal(ground.children.length,0);
+    assert.ok(scene.children.length>1);
+    overlay.destroy();overlay=undefined;
+    assert.equal(scene.children.length,1);
+  } finally {overlay?.destroy();Object.assign(globalThis,original);}
 });
 
 test('legacy OSM starts automatically with attribution and retains its map through camera changes and remesh',async()=>{

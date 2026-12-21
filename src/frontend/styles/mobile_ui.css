@@ -1,5 +1,9 @@
 /* Mobile-only editor chrome. Runtime, camera and WorldEdit behavior stay untouched. */
 
+html[data-client-source="mobile"] :is(.vectoplan-user-inventory-frame, .editor-realtime-indicator) {
+  display: none !important;
+}
+
 @media (max-width: 720px) {
   .vectoplan-user-inventory-frame {
     width: calc(100dvw - 12px);

@@ -72,6 +72,7 @@ def _public_base_url(source: Any) -> str:
     return _text(_config(
         source,
         "VECTOPLAN_LIBRARY_PUBLIC_BASE_URL",
+        "VECTOPLAN_LIBRARY_PUBLIC_URL",
         "VECTOPLAN_LIBRARY_BROWSER_BASE_URL",
         "VECTOPLAN_EDITOR_LIBRARY_PUBLIC_BASE_URL",
         default=DEFAULT_PUBLIC_BASE_URL,
@@ -79,6 +80,10 @@ def _public_base_url(source: Any) -> str:
 
 def get_creative_inventory_public_url(config_source: Any = None) -> str:
     return f"{_public_base_url(config_source)}/creative-inventar"
+
+def get_user_inventory_public_url(config_source: Any = None) -> str:
+    return f"{_public_base_url(config_source)}/user-inventar"
+
 
 def _request_json(
     *, source: Any, method: str, path: str,
@@ -313,6 +318,6 @@ def persist_editor_user_inventory_selection(
     }
 
 __all__ = [
-    "build_editor_user_inventory_payload", "get_creative_inventory_public_url",
+    "build_editor_user_inventory_payload", "get_creative_inventory_public_url", "get_user_inventory_public_url",
     "persist_editor_user_inventory_selection", "UserInventoryAdapterError",
 ]

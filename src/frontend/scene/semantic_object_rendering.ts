@@ -38,15 +38,12 @@ export function isVplibParametricObjectRef(
 }
 
 /**
- * CAD keeps its exact millimetre footprint as semantic metadata for the 2D
- * projection. Structural CAD objects are nevertheless voxel objects in the
- * Editor: rendering the footprint as a second, thin extrusion would hide the
- * persisted block cells and make the terrain underneath look cut away.
+ * A CAD footprint is the same exact building geometry used by the 2D plan.
+ * Its occupied cells are storage/query coverage, not metre-wide wall faces.
+ * Only explicitly voxel-authored objects use the ordinary block mesher.
  */
 export function shouldRenderSemanticFootprint(
   ref: SemanticObjectRenderDescriptor,
 ): boolean {
-  if (ref.objectTypeId === "space_room") return true;
-  if (ref.objectTypeId === "building_roof") return true;
-  return normalizedText(ref.metadata.source) !== "vectoplan-cad";
+  return normalizedText(ref.metadata.renderProfile) !== "voxel-only";
 }

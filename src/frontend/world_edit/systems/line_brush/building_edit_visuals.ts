@@ -1,3 +1,4 @@
+import { setPresentationMaterial, type SceneQuery } from '../../../scene/query_scene';
 import * as THREE from "three";
 import { scaleSceneEditAction, reachableBuildingActionPosition, sceneEditActionTexture } from "../shared/scene_edit_actions";
 import { STANDARD_STOREY_HEIGHT_METERS } from "./building_programs";
@@ -10,7 +11,7 @@ export interface LineBrushBuildingEditRef {
 }
 
 export interface LineBrushBuildingEditVisuals {
-  update(scene: THREE.Scene, active: boolean, selectedId?: string | null, additional?: readonly LineBrushBuildingEditRef[], camera?: THREE.Camera | null, viewportHeight?: number): void;
+  update(scene: THREE.Scene, active: boolean, selectedId?: string | null, additional?: readonly LineBrushBuildingEditRef[], camera?: THREE.Camera | null, viewportHeight?: number, queryScene?: SceneQuery): void;
   pick(raycaster: THREE.Raycaster): LineBrushBuildingEditRef | null;
   pickAction(raycaster: THREE.Raycaster): { ref: LineBrushBuildingEditRef; action: "settings" | "delete" } | null;
   dispose(): void;
@@ -77,6 +78,7 @@ export function createLineBrushBuildingEditVisuals(): LineBrushBuildingEditVisua
     if (object.material === binding.editing) object.material = binding.original;
     materialList(binding.editing).forEach((material) => material.dispose());
     bindings.delete(object);
+    setPresentationMaterial(object, "building-decoration", null);
   }
   function removeGear(id: string, gear: GearRecord): void {
     group.remove(gear.sprite, gear.remove);
@@ -90,7 +92,7 @@ export function createLineBrushBuildingEditVisuals(): LineBrushBuildingEditVisua
   }
 
   return {
-    update(scene, active, selectedId, additional = [], camera, viewportHeight = 800) {
+    update(scene, active, selectedId, additional = [], camera, viewportHeight = 800, queryScene = scene) {
       if (disposed) return;
       if (!active) { clear(); return; }
       const buildings = new Map<string, BuildingRecord>();
@@ -107,7 +109,7 @@ export function createLineBrushBuildingEditVisuals(): LineBrushBuildingEditVisua
         }
         buildings.set(ref.objectInstanceId, { ref, bounds });
       }
-      scene.traverseVisible((object) => {
+      queryScene.traverseVisible((object) => {
         const ref = parentRef(object);
         if (ref && ref.objectInstanceId !== selectedId && !buildings.has(ref.objectInstanceId)) {
           buildings.set(ref.objectInstanceId, { ref, bounds: new THREE.Box3() });
@@ -115,7 +117,7 @@ export function createLineBrushBuildingEditVisuals(): LineBrushBuildingEditVisua
       });
       const wanted = new Set<Drawable>();
       const meshBounds = new THREE.Box3();
-      scene.traverseVisible((object) => {
+      queryScene.traverseVisible((object) => {
         if (!(object instanceof THREE.Mesh || object instanceof THREE.Line)) return;
         const metadata = record(record(object.userData.semanticObjectRef).metadata);
         const areaId = generatedAreaId(object) ?? areaByLod2Id.get(metadata.lod2BuildingId);
@@ -134,6 +136,7 @@ export function createLineBrushBuildingEditVisuals(): LineBrushBuildingEditVisua
           const editing = Array.isArray(original) ? original.map(editingMaterial) : editingMaterial(original);
           bindings.set(object, { original, editing });
           object.material = editing;
+          setPresentationMaterial(object, "building-decoration", editing);
         }
       });
       for (const [object, binding] of bindings) if (!wanted.has(object)) restore(object, binding);

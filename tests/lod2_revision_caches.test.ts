@@ -7,6 +7,8 @@ import { createRuntimeChunkContent } from '../src/frontend/runtime/world/chunk_c
 import { normalizeChunkApiBatchResult } from '../src/frontend/api/chunk_api_normalize';
 import { trimLod2WallCaps, LOD2_WALL_SOURCE_CELL_ATTRIBUTE } from '../src/frontend/scene/lod2_wall_caps';
 import { roofCalculationForScene, registerOptimisticRoofCalculation, clearOptimisticRoofCalculation } from '../src/frontend/world_edit/systems/roof/optimistic_calculations';
+import { createLod2RoofIndex } from '../src/frontend/scene/lod2_roof_index';
+import { createRenderDependencyTracker } from '../src/frontend/scene/render_dependencies';
 
 function chunk(x = 0, revision = 1, filled = true) {
   const cells = Array(4096).fill(0); cells[0] = filled ? 1 : 0;
@@ -23,6 +25,31 @@ function ref(calc: unknown, facadeSegments: any[] = []): any {
   return { objectInstanceId: 'roof-cache-test', metadata: { lod2BuildingId: 'building', roofCalculation: calc,
     roofParameters: { eavesHeightMm: 2500, importedSource: { facadeSegments, facadeProfileMode: 'roof-clamped-v1' } } } };
 }
+
+test('spatial roof index reads only changed owners and removes obsolete spatial memberships', () => {
+  const registry = createChunkRegistry(), first = chunk(0), second = chunk(1);
+  registry.setChunks([first, second]);
+  const roof: any = { objectInstanceId: 'roof', objectTypeId: 'building_roof', primaryChunkKey: '0:0:0',
+    anchor: { x: 0, y: 0, z: 0 }, dimensions: { x: 32, y: 4, z: 16 }, footprint: {}, metadata: { lod2BuildingId: 'building' } };
+  let reads = 0;
+  const index = createLod2RoofIndex(value => { reads++; return value.chunkKey === '0:0:0' ? [roof] : []; });
+  assert.equal(index.query(registry, second)[0].ref, roof); assert.equal(reads, 2);
+  registry.setChunk(chunk(8));
+  assert.equal(index.query(registry, second)[0].ref, roof); assert.equal(reads, 3, 'an unrelated load reads just one owner');
+  registry.deleteChunk('0:0:0');
+  assert.equal(index.query(registry, second).length, 0, 'deleted roofs leave no cached facade footprint');
+});
+
+test('render invalidation follows changed chunk seams without rebuilding distant geometry', () => {
+  const registry = createChunkRegistry(); registry.setChunks([chunk(0), chunk(1), chunk(8)]);
+  const dependencies = createRenderDependencyTracker(), wanted = new Set(registry.getChunkKeys());
+  assert.deepEqual(dependencies.changed(registry, wanted), wanted);
+  assert.equal(dependencies.changed(registry, wanted).size, 0);
+  registry.setChunk(chunk(0, 2, false));
+  const changed = dependencies.changed(registry, wanted);
+  assert.ok(changed.has('0:0:0')); assert.ok(changed.has('1:0:0')); assert.equal(changed.has('8:0:0'), false);
+  registry.deleteChunk('1:0:0'); assert.ok(dependencies.changed(registry, wanted).has('0:0:0'));
+});
 
 test('one synchronous revision scan reads each shared neighbour once, next scan sees mining, replacement and removal', () => {
   const registry = createChunkRegistry(); registry.setChunks([chunk(), chunk(1)]);

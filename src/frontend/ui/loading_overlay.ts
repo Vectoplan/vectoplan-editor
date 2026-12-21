@@ -588,11 +588,9 @@ function applyViewModelDetailsToDom(
       refs.loadingOverlay.dataset.creativeLibraryItemCount = String(viewModel.creativeLibraryItemCount);
       refs.loadingOverlay.dataset.inventoryTruth = INVENTORY_TRUTH_ROUTE;
 
-      if (viewModel.progress === null) {
-        refs.loadingOverlay.removeAttribute("aria-valuenow");
-      } else {
-        refs.loadingOverlay.setAttribute("aria-valuenow", String(Math.round(viewModel.progress * 100)));
-      }
+      // Phase estimates are diagnostic hints, not a measured completion percentage.
+      refs.loadingOverlay.removeAttribute("aria-valuenow");
+      refs.loadingOverlay.setAttribute("aria-busy", String(viewModel.visible));
     }
 
     if (refs.loadingText) {

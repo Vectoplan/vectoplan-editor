@@ -1,10 +1,11 @@
+import type { SceneQuery } from '../../../scene/query_scene';
 import * as THREE from "three";
 
 const record = (value: unknown): Record<string, any> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {};
 
 /** Discovery must not depend on a roof's primary mesh having been rendered.
  * Ground chunks contain its source reference even when its roof chunk is far above the camera. */
-export function planningObjectReferences(scene: THREE.Scene | null, chunks: readonly unknown[] = []): Record<string, any>[] {
+export function planningObjectReferences(scene: SceneQuery | null, chunks: readonly unknown[] = []): Record<string, any>[] {
   const refs = new Map<string, Record<string, any>>();
   const add = (value: unknown) => {
     const ref = record(value);
@@ -21,7 +22,7 @@ export function planningObjectReferences(scene: THREE.Scene | null, chunks: read
 
 /** Exact clicked facet identity, including courtyard walls. Never infer a
  * building from its bounding box or the snapped cell centre outside its wall. */
-export function planningBuildingIdentityAtRay(scene: THREE.Scene | null, raycaster: THREE.Raycaster):
+export function planningBuildingIdentityAtRay(scene: SceneQuery | null, raycaster: THREE.Raycaster):
   { parentId?: string; lod2BuildingId?: string } | null {
   if (!scene) return null;
   const targets: THREE.Object3D[] = [];

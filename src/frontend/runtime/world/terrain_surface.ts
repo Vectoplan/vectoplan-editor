@@ -9,7 +9,10 @@ export interface TerrainCellShape {
   readonly heights: readonly [number, number, number, number];
 }
 export interface TerrainPoint { readonly x: number; readonly y: number; readonly z: number; }
-export interface TerrainTriangle { readonly points: readonly [TerrainPoint, TerrainPoint, TerrainPoint]; }
+export interface TerrainTriangle {
+  readonly points: readonly [TerrainPoint, TerrainPoint, TerrainPoint];
+  readonly face?: 'surface' | 'top' | 'bottom' | 'west' | 'east' | 'south' | 'north';
+}
 const EPS = 1e-7;
 
 export function terrainCellShape(chunk: RuntimeChunkContent, x: number, y: number, z: number): TerrainCellShape | null {
@@ -53,20 +56,20 @@ export function terrainCellTriangles(shape: TerrainCellShape): TerrainTriangle[]
   const {x,y,z,heights:h}=shape;
   const top = [{x,y:h[0],z},{x:x+1,y:h[1],z},{x:x+1,y:h[2],z:z+1},{x,y:h[3],z:z+1}];
   const triangles: TerrainTriangle[]=[];
-  function emit(poly: readonly TerrainPoint[], reverse=false): void {
+  function emit(poly: readonly TerrainPoint[], reverse=false, face: TerrainTriangle['face']='surface'): void {
     for(let i=1;i+1<poly.length;i++) {
       const points: [TerrainPoint,TerrainPoint,TerrainPoint] = reverse ? [poly[0],poly[i+1],poly[i]] : [poly[0],poly[i],poly[i+1]];
       const [a,b,c]=points;
       const ux=b.x-a.x,uy=b.y-a.y,uz=b.z-a.z,vx=c.x-a.x,vy=c.y-a.y,vz=c.z-a.z;
-      if (Math.hypot(uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx)>EPS) triangles.push({points});
+      if (Math.hypot(uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx)>EPS) triangles.push({points, face});
     }
   }
   for (const ids of [[0,1,2],[0,2,3]]) {
     const poly=ids.map(i=>top[i]);
     // XZ winding points down. Reverse the top faces.
     emit(clip(clip(poly,p=>p.y-y),p=>y+1-p.y),true);
-    emit(clip(poly,p=>p.y-y-1).map(p=>({...p,y:y+1})),true);
-    emit(clip(poly,p=>p.y-y).map(p=>({...p,y})));
+    emit(clip(poly,p=>p.y-y-1).map(p=>({...p,y:y+1})),true,'top');
+    emit(clip(poly,p=>p.y-y).map(p=>({...p,y})),false,'bottom');
   }
   for(let i=0;i<4;i++) {
     let a=top[i],b=top[(i+1)%4];
@@ -82,7 +85,7 @@ export function terrainCellTriangles(shape: TerrainCellShape): TerrainTriangle[]
       const t=(y-b.y)/(a.y-b.y);
       b={x:b.x+(a.x-b.x)*t,y,z:b.z+(a.z-b.z)*t};
     }
-    emit(clip([a,b,{...b,y},{...a,y}],p=>y+1-p.y));
+    emit(clip([a,b,{...b,y},{...a,y}],p=>y+1-p.y),false,(['south','east','north','west'] as const)[i]);
   }
   return triangles;
 }

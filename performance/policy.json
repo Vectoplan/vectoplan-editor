@@ -1,0 +1,45 @@
+{
+  "browserEntries": ["src/frontend/main.ts"],
+  "compilerEntries": [
+    "src/frontend/render/chunk_mesh_worker.ts",
+    "src/frontend/render/server_render_compiler.ts",
+    "src/frontend/render/render_aggregate_worker.ts",
+    "src/frontend/world_edit/systems/line_brush/planning_area_worker.ts"
+  ],
+  "workerOnly": [
+    "src/frontend/render/chunk_render_compiler.ts",
+    "src/frontend/render/render_lod_compiler.ts",
+    "src/frontend/render/render_aggregate_compiler.ts",
+    "src/frontend/world_edit/systems/line_brush/planning_area_compiler.ts",
+    "src/frontend/render/chunk_mesh_worker.ts",
+    "src/frontend/render/server_render_compiler.ts",
+    "src/frontend/render/render_aggregate_worker.ts",
+    "src/frontend/world_edit/systems/line_brush/planning_area_worker.ts"
+  ],
+  "forbiddenCompilerDependencies": [
+    "src/frontend/api/chunk_command_transport.ts",
+    "src/frontend/runtime/world/world_runtime.ts",
+    "src/frontend/runtime/world/chunk_service_source.ts",
+    "src/frontend/state/editor_store.ts",
+    "src/frontend/world_edit/world_edit_controller.ts"
+  ],
+  "callSites": {
+    "Worker": {
+      "src/frontend/render/chunk_mesh_worker_client.ts": 1,
+      "src/frontend/render/render_aggregate_client.ts": 1,
+      "src/frontend/world_edit/systems/line_brush/planning_area_cache.ts": 1
+    },
+    "requestAnimationFrame": {
+      "src/frontend/reconstruction_preview/reconstruction_preview_runtime.ts": 2,
+      "src/frontend/generator_preview/generator_preview_runtime.ts": 1,
+      "src/frontend/world_edit/world_edit_controller.ts": 21,
+      "src/frontend/runtime/scene/scene_loop.ts": 1,
+      "src/frontend/runtime/world/chunk_loader.ts": 1,
+      "src/frontend/world_edit/systems/storey/scene_handles.ts": 1,
+      "src/frontend/world_edit/systems/storey/preview_queue.ts": 1,
+      "src/frontend/world_edit/systems/storey/drag.ts": 1,
+      "src/frontend/utils/time.ts": 2,
+      "src/frontend/scene/scene_runtime.ts": 4
+    }
+  }
+}

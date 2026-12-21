@@ -321,9 +321,12 @@ function chunkSignature(chunks: readonly RuntimeChunkContent[]): string {
     .join("|");
 }
 
-function collectSurfaceCells(chunks: readonly RuntimeChunkContent[]): readonly SurfaceCell[] {
+const surfaceCellsByChunk = new WeakMap<RuntimeChunkContent, readonly SurfaceCell[]>();
+
+function collectChunkSurfaceCells(chunk: RuntimeChunkContent): readonly SurfaceCell[] {
+  const cached = surfaceCellsByChunk.get(chunk);
+  if (cached) return cached;
   const columns = new Map<string, SurfaceCell>();
-  for (const chunk of chunks) {
     const size = chunk.chunkSize;
     const cellSize = Math.max(0.0001, chunk.cellSize || 1);
     forEachNonAirCellSpan(chunk.cells, (start, end, cellValue) => {
@@ -347,6 +350,16 @@ function collectSurfaceCells(chunks: readonly RuntimeChunkContent[]): readonly S
       });
       }
     });
+  const cells = [...columns.values()];
+  surfaceCellsByChunk.set(chunk, cells);
+  return cells;
+}
+
+export function collectSurfaceCells(chunks: readonly RuntimeChunkContent[]): readonly SurfaceCell[] {
+  const columns = new Map<string, SurfaceCell>();
+  for (const chunk of chunks) for (const cell of collectChunkSurfaceCells(chunk)) {
+    const key = `${cell.x}:${cell.z}`, previous = columns.get(key);
+    if (!previous || previous.y < cell.y) columns.set(key, cell);
   }
   return [...columns.values()];
 }
@@ -442,6 +455,7 @@ export function createChunkMapOverlay(options: ChunkMapOverlayOptions): ChunkMap
   let cachedRoofSignature = "";
   let cachedRoofs: readonly ChunkMapRoof[] = [];
   let mapDataPrewarmScheduled = false;
+  let prewarmedDataSignature = '';
   let transform: MapTransform | null = null;
   let backgroundTransform: MapTransform | null = null;
   let zoom = 1;
@@ -508,22 +522,29 @@ export function createChunkMapOverlay(options: ChunkMapOverlayOptions): ChunkMap
     if (destroyed || !overlay.hidden || mapDataPrewarmScheduled) return;
     const chunks = currentChunks();
     const roofChunks = currentRoofChunks();
-    if (
-      chunkSignature(chunks) === cachedSurfaceSignature
-      && chunkMapRoofSignature(roofChunks) === cachedRoofSignature
-    ) return;
+    const signature = chunkSignature(chunks) + '|' + chunkMapRoofSignature(roofChunks);
+    if (signature === prewarmedDataSignature) return;
     mapDataPrewarmScheduled = true;
-    const prewarm = (): void => {
+    let cursor = 0;
+    const prewarm = (deadline?: IdleDeadline): void => {
+      if (destroyed) { mapDataPrewarmScheduled = false; return; }
+      const startedAt = performance.now();
+      // The hidden map used to rescan every loaded voxel in a single idle
+      // callback. Prepare immutable chunks in small slices; aggregate only
+      // when the map is actually opened.
+      do {
+        const chunk = chunks[cursor++];
+        if (chunk) collectChunkSurfaceCells(chunk);
+      } while (cursor < chunks.length && performance.now() - startedAt < 2 && (!deadline || deadline.timeRemaining() > 2));
+      if (cursor < chunks.length) { schedule(); return; }
+      prewarmedDataSignature = signature;
       mapDataPrewarmScheduled = false;
-      if (destroyed) return;
-      surfaceCellsFor(chunks);
-      roofsFor(roofChunks);
     };
-    if (typeof window.requestIdleCallback === "function") {
-      window.requestIdleCallback(prewarm, { timeout: 750 });
-    } else {
-      window.setTimeout(prewarm, 40);
+    function schedule(): void {
+      if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(prewarm, { timeout: 750 });
+      else window.setTimeout(prewarm, 40);
     }
+    schedule();
   }
 
   function resizeCanvas(): boolean {
@@ -1173,6 +1194,20 @@ export function createChunkMapOverlay(options: ChunkMapOverlayOptions): ChunkMap
     if (!overlay.hidden) render(lastInput);
   }
 
+  // Resolve the current project frame on demand, even when the map is closed.
+  const siteContext = () => {
+    const origin=parcels.projectCoordinate;
+    const frame=normalizeEarthGrid(options.getEarthGridFrame?.()) ?? earthGridFrame ?? fallbackEarthGrid(origin);
+    const convert=(lon:number,lat:number)=>lonLatToWorld(lon,lat,frame)?.map(v=>Math.round(v*1000));
+    const rings=parcels.features.filter(f=>f.selected).flatMap(f=>geometryPolygons(f.geometry).flatMap(p=>
+      asArray(p).map(r=>asArray(r).map(q=>{const [x,y]=asArray(q);return convert(Number(x),Number(y))}).filter(Boolean))));
+    const metresPerDegree=frame&&[frame.worldWidthCells/360,frame.worldHeightCells/180];
+    return {origin,rings,metresPerDegree,anchor:origin&&convert(origin.longitude,origin.latitude)};
+  };
+  window.addEventListener("vp-site-context",provideSiteContext);
+  function provideSiteContext(event:Event){
+    (event as CustomEvent).detail.context=siteContext();
+  }
   const handle: ChunkMapOverlayHandle = {
     element: overlay,
     open,
@@ -1199,6 +1234,7 @@ export function createChunkMapOverlay(options: ChunkMapOverlayOptions): ChunkMap
       document.removeEventListener("keydown", handleMapShortcut, true);
       window.removeEventListener("message", handleParcelMessage);
       window.removeEventListener(PARCEL_OVERLAY_SYNC, handleParcelOverlayEvent);
+      window.removeEventListener("vp-site-context",provideSiteContext);
       window.removeEventListener(EARTH_GRID_READY, handleEarthGridReady);
       overlay.remove();
       delete options.root.dataset.chunkMapOpen;

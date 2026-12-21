@@ -66,7 +66,7 @@ test("planning picking follows the free cursor while Ego keeps the crosshair", (
   assert.deepEqual(workspacePointerNdc("planning", "invalid", undefined), { x: 0, y: 0 });
 });
 
-test("planning dock exposes Linien Brush and shared Tentacle Straße without losing Ego Tentacle", () => {
+test("planning dock exposes Linien Brush and shared street tool in both views", () => {
   const planningTools = planningWorkspaceTools().map((entry) => entry.tool);
   assert.ok(planningTools.includes("parcel"));
   assert.ok(planningTools.includes("roof"));
@@ -78,7 +78,7 @@ test("planning dock exposes Linien Brush and shared Tentacle Straße without los
   assert.equal(workspaceModeSupportsTool("planning", "stair"), true);
   assert.equal(editorWorkspaceToolDescriptor("room")?.label, "Linien Brush");
   assert.equal(editorWorkspaceToolDescriptor("room")?.shortLabel, "Linien Brush");
-  assert.equal(editorWorkspaceToolDescriptor("tentacle")?.label, "Tentacle Straße");
+  assert.equal(editorWorkspaceToolDescriptor("tentacle")?.label, "Straßen und Brücken");
   assert.equal(editorWorkspaceToolDescriptor("tentacle")?.shortLabel, "Straße");
   assert.equal(editorWorkspaceToolDescriptor("storey")?.label, "Geschoss");
 });

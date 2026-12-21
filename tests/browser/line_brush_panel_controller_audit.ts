@@ -116,7 +116,7 @@ document.querySelector<HTMLButtonElement>('#run')!.addEventListener('click', asy
     assert(panel().hidden && points().length === 3, 'Punktsetzen öffnet Einstellungen');
     await gear(); assert(disableCount === 0 && inputEnabled, 'Zahnrad deaktiviert Szeneneingaben');
     assert(!panel().querySelector('[data-line-brush-template-title], [data-line-brush-new]'), 'Entfernte Summary/Neues-Gebäude-Schaltfläche bleibt sichtbar');
-    assert(panel().querySelector('[data-line-brush-generate]')!.textContent === 'Bestätigen', 'Bestätigen-Beschriftung fehlt');
+    assert(panel().querySelector('[data-line-brush-generate]')!.textContent === 'Fertig', 'Fertig-Beschriftung fehlt');
     assert(!['auto', 'scroll'].includes(getComputedStyle(panel()).overflowY) && panel().scrollHeight <= panel().clientHeight + 1, 'Linienbrush-Panel benötigt internes Scrollen');
     const before = camera.position.clone(); wheel(renderer.domElement); assert(camera.position.distanceTo(before) > .01, 'Kamerazoom bei offenem Panel blockiert');
     const after = camera.position.clone(); delayExit = false; exitResolve?.(); await frames();

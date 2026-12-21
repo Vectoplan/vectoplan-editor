@@ -5,6 +5,8 @@
   class="vectoplan-editor-document vectoplan-editor-document--fullscreen"
   data-editor-document="true"
   data-editor-fullscreen-document="true"
+  data-client-source="{{ request.args.get('client_source', '')|lower }}"
+  data-mobile-device-parents="{{ [config.get('VECTOPLAN_APP_PUBLIC_URL', '')]|tojson|forceescape }}"
 >
   <head>
     {% set bootstrap_value = editor_bootstrap_payload|default(bootstrap_payload|default({}, true), true) %}
@@ -754,6 +756,13 @@
     {% for css_href in assets_value.css|default([], true) %}
       <link rel="stylesheet" href="{{ css_href }}">
     {% endfor %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='drafting.css') }}?v=quartier2">
+    <script defer src="{{ url_for('static', filename='drafting.js') }}?v=stairs2"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='automatic_plan.css') }}?v=werk15">
+    <script defer src="{{ url_for('static', filename='mass_plan.js') }}?v=joint20"></script>
+    <script defer src="{{ url_for('static', filename='automatic_plan.js') }}?v=joint20"></script>
+    <script defer src="{{ url_for('static', filename='plan_sheets.js') }}?v=joint20"></script>
+    <script defer src="{{ url_for('static', filename='roof_assembly.js') }}?v=fenster2"></script>
   </head>
 
   <body
@@ -979,10 +988,10 @@
             aria-live="polite"
           >
             <div class="vectoplan-editor-loading-card">
-              <strong data-editor-loading-title data-i18n="vectoplan.server.editor.editor.index.strong.editor_wird_geladen.a9e01976">Editor wird geladen</strong>
-              <span data-editor-loading-message data-editor-loading-text data-i18n="vectoplan.server.editor.editor.index.span.runtime_chunk_service_library_inventar.72a73c5f">
-                Runtime, Chunk-Service, Library-Inventar und Viewport werden initialisiert.
-              </span>
+              <div class="vp-loading-symbol" aria-hidden="true"><svg viewBox="0 0 48 48" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2"><path d="m24 5 16 9v20l-16 9-16-9V14Z M8 14l16 10 16-10 M24 24v19 M16 10l16 10v9"/></svg></div>
+              <strong data-editor-loading-title>Dein Projekt nimmt Form an</strong>
+              <span data-editor-loading-message data-editor-loading-text>Dein Projekt wird vorbereitet.</span>
+              <small class="vp-loading-hint">Gleich kannst du deine Umgebung in 3D erkunden.</small>
             </div>
           </div>
 
@@ -1059,5 +1068,6 @@
     {% for js_src in assets_value.js|default([], true) %}
       <script type="module" src="{{ js_src }}"></script>
     {% endfor %}
-  </body>
+    <script defer src="{{ url_for('static', filename='workspace_activity.js') }}"></script>
+</body>
 </html>

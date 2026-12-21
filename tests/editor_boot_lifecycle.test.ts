@@ -84,6 +84,23 @@ test("a deliberate project loading request after boot still appears", () => {
   releaseEditorBoot(store, refs);
   store.setState((state) => ({ ...state, ui: { ...state.ui, loading: true, loadingMessage: "Projektwechsel" } }));
   assert.equal(refs.loadingOverlay!.hidden, false);
-  assert.equal(refs.loadingText!.textContent, "Projektwechsel");
+  assert.equal(refs.loadingText!.textContent, "Dein Projekt wird vorbereitet.");
+  assert.equal(refs.root.dataset.bootMessage, "Projektwechsel");
+  overlay.dispose(); store.destroy();
+});
+
+
+test("loading screen keeps technical inventory details out of visible and announced copy", async () => {
+  const { setDomBootMessage, setDomLiveMessage } = await import("../src/frontend/dom/dom_refs");
+  const { refs, store, overlay } = boot();
+  const diagnostic="Library-/VPLIB-Inventar wird über /editor/api/inventory geladen.";
+  setDomBootMessage(refs,diagnostic);
+  setDomLiveMessage(refs,diagnostic);
+  assert.equal(refs.loadingText?.textContent,"Bauteile und Materialien werden vorbereitet.");
+  assert.equal(refs.liveRegion?.textContent,refs.loadingText?.textContent);
+  assert.equal(refs.root.dataset.bootMessage,diagnostic);
+  if(refs.loadingOverlay)refs.loadingOverlay.hidden=true;
+  setDomLiveMessage(refs,"Gebäude ausgewählt");
+  assert.equal(refs.liveRegion?.textContent,"Gebäude ausgewählt");
   overlay.dispose(); store.destroy();
 });

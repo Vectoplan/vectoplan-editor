@@ -1,0 +1,12 @@
+/* CSS-only activity indicator, owned by the existing loading overlay lifecycle. */
+:is(.vectoplan-editor-loading-overlay,.vp-loading-overlay){display:grid;place-items:center;padding:24px;color:#19365f;background:radial-gradient(ellipse at 50% 40%,#e4efff 0,transparent 62%),#f7faff;backdrop-filter:none}
+:is(.vectoplan-editor-loading-card,.vp-loading-card){position:relative;width:min(440px,100%);padding:44px 30px 36px;border:1px solid #dce7f5;border-radius:28px;background:#ffffffed;text-align:center;box-shadow:0 20px 65px #29568f12;overflow:hidden}
+.vectoplan-editor-loading-card::after{display:none;animation:none}
+.vp-loading-symbol{position:relative;display:grid;place-items:center;width:88px;height:88px;margin:0 auto 28px;border-radius:50%;color:#2456b8;background:#eef5ff}
+.vp-loading-symbol::before{content:"";position:absolute;inset:-7px;border:3px solid #dce9fb;border-top-color:#3478ee;border-right-color:#83b7ff;border-radius:50%;animation:vp-loading-orbit 1.6s linear infinite}
+:is(.vectoplan-editor-loading-card,.vp-loading-card) :is(strong,.vp-loading-title){display:block;margin:0 0 13px;font-size:clamp(20px,3.8vw,24px);line-height:1.3;letter-spacing:-.6px;font-weight:700;color:#19365f}
+:is(.vectoplan-editor-loading-card,.vp-loading-card) [data-editor-loading-text]{display:block;margin:0;font-size:14px;line-height:1.6;color:#586f91;min-height:45px}
+.vp-loading-hint{display:block;margin:22px auto 0;padding-top:20px;border-top:1px solid #e7eef8;font-size:12px;line-height:1.6;color:#7386a0;max-width:310px}
+@keyframes vp-loading-orbit{to{transform:rotate(360deg)}}
+@media(max-width:480px){:is(.vectoplan-editor-loading-card,.vp-loading-card){padding:34px 22px 28px;border-radius:24px}.vp-loading-symbol{width:72px;height:72px;margin-bottom:25px}}
+@media(prefers-reduced-motion:reduce){.vp-loading-symbol::before{animation:none}}

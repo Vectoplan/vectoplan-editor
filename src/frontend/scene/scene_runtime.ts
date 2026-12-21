@@ -1,9 +1,59 @@
+import { createSceneQuery, type SceneQuery } from './query_scene';
+import { createMobileWalk } from '../camera/mobile_walk';
+import { createMobileScanPreview } from './mobile_scan_preview';
+import { createWorldPresentation } from "../render/world_presentation";
+import { createRenderDependencyTracker } from "./render_dependencies";
+import { createRenderBudgetController } from "../render/render_budget";
+import { decodeRenderArtifact } from "../render/render_artifact";
+import { restoreRenderArtifact } from "../render/render_artifact_scene";
+import {
+  type ChunkMeshRecord,
+  asRecord,
+  localCellIndex,
+  type SemanticChunkObjectRef,
+  semanticObjectRefs,
+  semanticPlacementFingerprint,
+  createSemanticFootprintGeometry
+} from "./chunk_geometry";
+export {
+  type ChunkMeshRecord,
+  type MeshAxis,
+  type GreedyFaceDirection,
+  type GreedyMaterialBuffers,
+  DEFAULT_MAX_MESH_CELLS_PER_CHUNK,
+  asRecord,
+  materialKeyForCellValue,
+  isNonAirOccluder,
+  GREEDY_FACE_DIRECTIONS,
+  localCellIndex,
+  createGreedyMaterialBuffers,
+  appendGreedyQuad,
+  createChunkMeshRecord,
+  type SemanticChunkObjectRef,
+  semanticRefCache,
+  semanticObjectRefs,
+  appendLod2WallCaps,
+  semanticPlacementFingerprint,
+  semanticFootprintRing,
+  semanticFootprintPolygonsFromFootprint,
+  semanticFootprintPolygons,
+  createSemanticFootprintGeometry,
+  createParametricObjectMeshes,
+  createSemanticRoomFloorGeometry,
+  createSemanticRoomLabel,
+  semanticFootprintWithPolygons,
+  semanticFootprintsTouch,
+  coalesceSemanticObjectRefs,
+  chunkWithoutSemanticObjectCells,
+  appendSemanticObjectMeshes,
+  createChunkMeshRecordFromWorkerResult
+} from "./chunk_geometry";
 // services/vectoplan-editor/src/frontend/scene/scene_runtime.ts
 import * as THREE from "three";
+import { createEditorRenderer } from "../render/editor_viewport";
 import { GeographicPerspectiveCamera, cameraHorizontalSign, cameraRelativeMovement, renderGeographicScene } from '../render/geographic_camera';
 import { trimTerrainSurfaceCells } from './terrain_surface_geometry';
-import { createTerrainOsmOverlay, type TerrainOsmOverlay } from './terrain_osm_overlay';
-import { terrainMapProviderFromUnknown } from './terrain_map_provider';
+import { createTerrainOsmOverlay, projectMapFrame, type TerrainOsmOverlay } from './terrain_osm_overlay';
 import { createConstructionCellMesh, survivingConstructionCells, constructionCellForIntersection, constructionCellMaterialGroups, removeConstructionMeshInterfaces } from "./construction_cell_rendering";
 import { prepareConstructionMeshGroups, createConstructionMeshFromWorker, type PreparedConstructionMeshGroup } from './construction_mesh_worker_bridge';
 import type { ConstructionMeshWorkerBuffer } from '../render/construction_mesh_worker_models';
@@ -293,6 +343,7 @@ export interface SceneRuntimeHandle {
   getStatus(): SceneRuntimeStatus;
   getRenderer(): THREE.WebGLRenderer | null;
   getScene(): THREE.Scene | null;
+  getQueryScene(): SceneQuery;
   getCamera(): THREE.PerspectiveCamera | null;
   getWorkspaceMode(): EditorWorkspaceMode;
   setWorkspaceMode(mode: EditorWorkspaceMode, reason?: string): void;
@@ -320,16 +371,6 @@ export interface SceneRuntimeHandle {
   destroy(reason?: string): Promise<void>;
 }
 
-interface ChunkMeshRecord {
-  readonly chunkKey: string;
-  readonly group: THREE.Group;
-  readonly meshes: readonly THREE.Mesh[];
-  readonly materials: readonly THREE.Material[];
-  readonly geometries: readonly THREE.BufferGeometry[];
-  readonly quadCount: number;
-  readonly triangleCount: number;
-}
-
 interface OptimisticBlockOverlay {
   readonly cellKey: string;
   readonly chunkKey: string;
@@ -350,24 +391,6 @@ interface SceneIdleDeadline {
 }
 
 type SceneIdleWindow = Window;
-
-type MeshAxis = 0 | 1 | 2;
-
-interface GreedyFaceDirection {
-  readonly axis: MeshAxis;
-  readonly sign: -1 | 1;
-  readonly uAxis: MeshAxis;
-  readonly vAxis: MeshAxis;
-  readonly normal: readonly [number, number, number];
-}
-
-interface GreedyMaterialBuffers {
-  readonly positions: number[];
-  readonly normals: number[];
-  readonly uvs: number[];
-  readonly indices: number[];
-  quadCount: number;
-}
 
 interface SceneInventoryBootstrapConfig {
   readonly apiUrl: typeof PRODUCTIVE_EDITOR_INVENTORY_ROUTE;
@@ -435,16 +458,6 @@ export type ScenePlacementGeometryHandler = (
 
 type SceneSemanticPlacement = NonNullable<ScenePlacementConstraintResult["semanticPlacement"]>;
 
-interface PendingSemanticMigration {
-  readonly key: string;
-  readonly chunkKey: string;
-  readonly position: ChunkApiWorldPosition;
-  readonly blockTypeId: string;
-  readonly semantic: SceneSemanticPlacement;
-  readonly objectInstanceId: string | null;
-  attempts: number;
-}
-
 interface SceneLibraryPlacementSource {
   placeLibraryItem(
     position: ChunkApiWorldPosition,
@@ -494,7 +507,6 @@ const SCENE_RUNTIME_SNAPSHOT_KIND = "scene-runtime-snapshot.v1" as const;
 const DEFAULT_CLEAR_COLOR = "#020617";
 const DEFAULT_CAMERA_SENSITIVITY = 0.0022;
 const DEFAULT_TARGET_MAX_DISTANCE = 9;
-const DEFAULT_MAX_MESH_CELLS_PER_CHUNK = 4096;
 const MAX_CHUNK_MESHES_PER_IDLE_SLICE = 1;
 const MIN_CHUNK_MESH_IDLE_BUDGET_MS = 4;
 const CHUNK_MESH_IDLE_TIMEOUT_MS = 250;
@@ -639,10 +651,6 @@ function setStoreAction(
   } catch {
     // Store updates must never break rendering.
   }
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return asEditorInventoryContractRecord(value);
 }
 
 function asArray(value: unknown): readonly unknown[] {
@@ -961,6 +969,10 @@ function sourceSupportsRemoveBlock(source: unknown): source is SceneRemoveBlockS
 }
 
 function disposeObject3D(object: THREE.Object3D): void {
+  for (const level of object.userData.renderLevels ?? []) {
+    level.record.group.removeFromParent(); disposeObject3D(level.record.group);
+  }
+  delete object.userData.renderLevels;
   try {
     object.traverse((child) => {
       const mesh = child as THREE.Mesh;
@@ -1013,1102 +1025,16 @@ function chunkKeyFromCoordinatesLocal(coordinates: ChunkCoordinates): string {
   return `${safeInteger(coordinates.chunkX, 0)}:${safeInteger(coordinates.chunkY, 0)}:${safeInteger(coordinates.chunkZ, 0)}`;
 }
 
-function materialKeyForCellValue(cellValue: number): string {
-  return `cell_${cellValue}`;
-}
-
-
-function isNonAirOccluder(value: unknown): boolean {
-  try {
-    const normalized = safeInteger(value, 0, {
-      min: -1,
-      max: Number.MAX_SAFE_INTEGER,
-    });
-    return normalized !== 0;
-  } catch {
-    return false;
-  }
-}
-
-const GREEDY_FACE_DIRECTIONS: readonly GreedyFaceDirection[] = [
-  { axis: 0, sign: 1, uAxis: 1, vAxis: 2, normal: [1, 0, 0] },
-  { axis: 0, sign: -1, uAxis: 2, vAxis: 1, normal: [-1, 0, 0] },
-  { axis: 1, sign: 1, uAxis: 2, vAxis: 0, normal: [0, 1, 0] },
-  { axis: 1, sign: -1, uAxis: 0, vAxis: 2, normal: [0, -1, 0] },
-  { axis: 2, sign: 1, uAxis: 0, vAxis: 1, normal: [0, 0, 1] },
-  { axis: 2, sign: -1, uAxis: 1, vAxis: 0, normal: [0, 0, -1] },
-] as const;
-
-function localCellIndex(x: number, y: number, z: number, chunkSize: number): number {
-  return x + (chunkSize * (y + (chunkSize * z)));
-}
-
-function createGreedyMaterialBuffers(): GreedyMaterialBuffers {
-  return {
-    positions: [],
-    normals: [],
-    uvs: [],
-    indices: [],
-    quadCount: 0,
-  };
-}
-
-function appendGreedyQuad(
-  buffers: GreedyMaterialBuffers,
-  chunk: RuntimeChunkContent,
-  direction: GreedyFaceDirection,
-  slice: number,
-  u: number,
-  v: number,
-  width: number,
-  height: number,
-  cellSize: number,
-): void {
-  const origin = [0, 0, 0];
-  const du = [0, 0, 0];
-  const dv = [0, 0, 0];
-  origin[direction.axis] = slice + (direction.sign > 0 ? 1 : 0);
-  origin[direction.uAxis] = u;
-  origin[direction.vAxis] = v;
-  du[direction.uAxis] = width;
-  dv[direction.vAxis] = height;
-
-  const worldOffset = [
-    chunk.chunkX * chunk.chunkSize,
-    chunk.chunkY * chunk.chunkSize,
-    chunk.chunkZ * chunk.chunkSize,
-  ];
-  const corners = [
-    origin,
-    origin.map((value, axis) => value + du[axis]),
-    origin.map((value, axis) => value + du[axis] + dv[axis]),
-    origin.map((value, axis) => value + dv[axis]),
-  ];
-  const vertexOffset = buffers.positions.length / 3;
-
-  for (const corner of corners) {
-    buffers.positions.push(
-      (worldOffset[0] + corner[0]) * cellSize,
-      (worldOffset[1] + corner[1]) * cellSize,
-      (worldOffset[2] + corner[2]) * cellSize,
-    );
-    buffers.normals.push(...direction.normal);
-  }
-  // Textures use RepeatWrapping, so a merged rectangle still shows one tile
-  // per voxel instead of stretching a single block texture over the surface.
-  buffers.uvs.push(0, 0, width, 0, width, height, 0, height);
-  buffers.indices.push(
-    vertexOffset,
-    vertexOffset + 1,
-    vertexOffset + 2,
-    vertexOffset,
-    vertexOffset + 2,
-    vertexOffset + 3,
-  );
-  buffers.quadCount += 1;
-}
-
-export function createChunkMeshRecord(
-  chunk: RuntimeChunkContent,
-  isWorldCellOccluder?: (worldX: number, worldY: number, worldZ: number) => boolean,
-): ChunkMeshRecord {
-  const group = new THREE.Group();
-  group.name = `chunk:${chunk.chunkKey}`;
-  group.userData.chunkKey = chunk.chunkKey;
-
-  const cellSize = safeNumber(chunk.cellSize, 1, {
-    min: 0.000001,
-    max: 1_000,
-  });
-  const maxCells = Math.min(chunk.cells.length, DEFAULT_MAX_MESH_CELLS_PER_CHUNK);
-  const chunkSize = chunk.chunkSize;
-  const byCellValue = new Map<number, GreedyMaterialBuffers>();
-
-  function cellValueAt(x: number, y: number, z: number): number {
-    if (
-      x >= 0 && x < chunkSize
-      && y >= 0 && y < chunkSize
-      && z >= 0 && z < chunkSize
-    ) {
-      const index = localCellIndex(x, y, z, chunkSize);
-      if (index >= maxCells) return 0;
-      return safeInteger(chunk.cells[index], 0, {
-        min: 0,
-        max: Number.MAX_SAFE_INTEGER,
-      });
-    }
-
-    if (!isWorldCellOccluder) return 0;
-    const worldX = (chunk.chunkX * chunkSize) + x;
-    const worldY = (chunk.chunkY * chunkSize) + y;
-    const worldZ = (chunk.chunkZ * chunkSize) + z;
-    return isWorldCellOccluder(worldX, worldY, worldZ) ? 1 : 0;
-  }
-
-  for (const direction of GREEDY_FACE_DIRECTIONS) {
-    for (let slice = 0; slice < chunkSize; slice += 1) {
-      const mask = new Int32Array(chunkSize * chunkSize);
-
-      for (let v = 0; v < chunkSize; v += 1) {
-        for (let u = 0; u < chunkSize; u += 1) {
-          const local = [0, 0, 0];
-          local[direction.axis] = slice;
-          local[direction.uAxis] = u;
-          local[direction.vAxis] = v;
-          const cellValue = cellValueAt(local[0], local[1], local[2]);
-          if (!isNonAirOccluder(cellValue)) continue;
-
-          const neighbor = [...local];
-          neighbor[direction.axis] += direction.sign;
-          if (isNonAirOccluder(cellValueAt(neighbor[0], neighbor[1], neighbor[2]))) continue;
-          mask[u + (v * chunkSize)] = cellValue;
-        }
-      }
-
-      for (let v = 0; v < chunkSize; v += 1) {
-        for (let u = 0; u < chunkSize;) {
-          const cellValue = mask[u + (v * chunkSize)];
-          if (cellValue <= 0) {
-            u += 1;
-            continue;
-          }
-
-          let width = 1;
-          while (
-            u + width < chunkSize
-            && mask[u + width + (v * chunkSize)] === cellValue
-          ) width += 1;
-
-          let height = 1;
-          heightLoop: while (v + height < chunkSize) {
-            for (let offset = 0; offset < width; offset += 1) {
-              if (mask[u + offset + ((v + height) * chunkSize)] !== cellValue) {
-                break heightLoop;
-              }
-            }
-            height += 1;
-          }
-
-          let buffers = byCellValue.get(cellValue);
-          if (!buffers) {
-            buffers = createGreedyMaterialBuffers();
-            byCellValue.set(cellValue, buffers);
-          }
-          appendGreedyQuad(
-            buffers,
-            chunk,
-            direction,
-            slice,
-            u,
-            v,
-            width,
-            height,
-            cellSize,
-          );
-
-          for (let clearV = 0; clearV < height; clearV += 1) {
-            for (let clearU = 0; clearU < width; clearU += 1) {
-              mask[u + clearU + ((v + clearV) * chunkSize)] = 0;
-            }
-          }
-          u += width;
-        }
-      }
-    }
-  }
-
-  const meshes: THREE.Mesh[] = [];
-  const materials: THREE.Material[] = [];
-  const geometries: THREE.BufferGeometry[] = [];
-  let quadCount = 0;
-
-  for (const [cellValue, buffers] of byCellValue.entries()) {
-    const entry = chunk.paletteByCellValue.get(cellValue) ?? null;
-    const material = createMaterial(entry);
-    material.name = materialKeyForCellValue(cellValue);
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.Float32BufferAttribute(buffers.positions, 3));
-    geometry.setAttribute("normal", new THREE.Float32BufferAttribute(buffers.normals, 3));
-    geometry.setAttribute("uv", new THREE.Float32BufferAttribute(buffers.uvs, 2));
-    geometry.setIndex(buffers.indices);
-    geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
-
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = `chunk:${chunk.chunkKey}:cell:${cellValue}`;
-    mesh.frustumCulled = true;
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-    mesh.userData.chunkKey = chunk.chunkKey;
-    mesh.userData.cellValue = cellValue;
-    mesh.userData.quadCount = buffers.quadCount;
-    group.add(mesh);
-    meshes.push(mesh);
-    materials.push(material);
-    geometries.push(geometry);
-    quadCount += buffers.quadCount;
-  }
-
-  group.userData.quadCount = quadCount;
-  group.userData.triangleCount = quadCount * 2;
-
-  return {
-    chunkKey: chunk.chunkKey,
-    group,
-    meshes,
-    materials,
-    geometries,
-    quadCount,
-    triangleCount: quadCount * 2,
-  };
-}
-
-export interface SemanticChunkObjectRef {
-  readonly objectInstanceId: string;
-  readonly objectTypeId: string;
-  readonly objectVariantId: string;
-  readonly objectKind: string;
-  readonly primaryChunkKey: string;
-  readonly fillBlockTypeId: string;
-  readonly anchor: ChunkApiWorldPosition;
-  readonly dimensions: Readonly<{ x: number; y: number; z: number }>;
-  readonly footprint: Readonly<Record<string, unknown>>;
-  readonly occupiedCells: readonly ChunkApiWorldPosition[];
-  readonly mergeKey: string;
-  readonly metadata: Readonly<Record<string, unknown>>;
-}
-
-const semanticRefCache = new WeakMap<RuntimeChunkContent, readonly SemanticChunkObjectRef[]>();
-export function semanticObjectRefs(chunk: RuntimeChunkContent): readonly SemanticChunkObjectRef[] {
-  const cached = semanticRefCache.get(chunk);
-  if (cached) return cached;
-  const rawChunk = asRecord(chunk.raw.raw);
-  const normalizedRefs = chunk.raw.objectRefs;
-  const rawRefs = Array.isArray(normalizedRefs)
-    ? normalizedRefs
-    : Array.isArray(rawChunk.objectRefs)
-      ? rawChunk.objectRefs
-    : Array.isArray(asRecord(rawChunk.content).objectRefs)
-      ? asRecord(rawChunk.content).objectRefs as unknown[]
-      : [];
-  const result = rawRefs.map((value): SemanticChunkObjectRef | null => {
-    const ref = asRecord(value);
-    const footprint = asRecord(ref.footprint);
-    const metadata = asRecord(ref.metadata);
-    const objectKind = safeString(ref.objectKind, "");
-    if (objectKind !== "semantic_footprint" && metadata.renderProfile !== "construction-grid"
-      && !isVplibParametricObjectRef({ objectKind, metadata })) return null;
-    if (objectKind === "semantic_footprint"
-      && safeString(footprint.coordinateSpace, "") !== "world-cell-xz") return null;
-    const occupiedCells = (Array.isArray(ref.occupiedCells) ? ref.occupiedCells : [])
-      .map((entry): ChunkApiWorldPosition | null => {
-        const cell = asRecord(entry);
-        const x = Number(cell.x);
-        const y = Number(cell.y);
-        const z = Number(cell.z);
-        return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
-          ? { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) }
-          : null;
-      })
-      .filter((cell): cell is ChunkApiWorldPosition => cell !== null);
-    if (occupiedCells.length === 0) return null;
-    const rawAnchor = asRecord(ref.anchor);
-    const anchor = {
-      x: safeInteger(rawAnchor.x, occupiedCells[0]!.x, { min: -1_000_000, max: 1_000_000 }),
-      y: safeInteger(rawAnchor.y, occupiedCells[0]!.y, { min: -1_000_000, max: 1_000_000 }),
-      z: safeInteger(rawAnchor.z, occupiedCells[0]!.z, { min: -1_000_000, max: 1_000_000 }),
-    };
-    const rawDimensions = asRecord(ref.dimensions);
-    return {
-      objectInstanceId: safeString(ref.objectInstanceId, "semantic-object"),
-      objectTypeId: safeString(ref.objectTypeId, "semantic_footprint"),
-      objectVariantId: safeString(ref.objectVariantId, "default"),
-      objectKind,
-      primaryChunkKey: safeString(ref.primaryChunkKey, chunk.chunkKey),
-      fillBlockTypeId: safeString(ref.fillBlockTypeId, ""),
-      anchor,
-      dimensions: {
-        x: safeInteger(rawDimensions.x, 1, { min: 1, max: 256 }),
-        y: safeInteger(rawDimensions.y, 1, { min: 1, max: 256 }),
-        z: safeInteger(rawDimensions.z, 1, { min: 1, max: 256 }),
-      },
-      footprint,
-      occupiedCells,
-      mergeKey: safeString(metadata.mergeKey, ""),
-      metadata,
-    };
-  }).filter((value): value is SemanticChunkObjectRef => value !== null);
-  semanticRefCache.set(chunk, result);
-  return result;
-}
-
-export function appendLod2WallCaps(record: ChunkMeshRecord, caps: Lod2WallCaps): ChunkMeshRecord {
-  if (!caps.geometry) return record;
-  const material = createMaterial(caps.chunk.paletteByBlockTypeId.get("lod2_exterior_wall") ?? null);
-  material.side = THREE.DoubleSide;
-  const mesh = new THREE.Mesh(caps.geometry, material);
-  mesh.name = `lod2-wall-caps:${caps.chunk.chunkKey}`;
-  mesh.receiveShadow = true;
-  mesh.userData.chunkKey = caps.chunk.chunkKey;
-  mesh.userData.lod2WallCaps = true;
-  mesh.userData.cappedCellIndices = caps.cappedCellIndices;
-  mesh.userData.alignedCellIndices = caps.alignedCellIndices;
-  record.group.add(mesh);
-  return {...record, meshes:[...record.meshes,mesh], materials:[...record.materials,material], geometries:[...record.geometries,caps.geometry]};
-}
-
-function semanticPlacementFingerprint(value: Readonly<{
-  footprint: Readonly<Record<string, unknown>>;
-  occupiedCells: readonly ChunkApiWorldPosition[];
-  mergeKey: string;
-}>): string {
-  const normalizeCoordinates = (coordinate: unknown): unknown => {
-    if (Array.isArray(coordinate)) return coordinate.map(normalizeCoordinates);
-    const numeric = Number(coordinate);
-    return Number.isFinite(numeric) ? Number(numeric.toFixed(6)) : null;
-  };
-  const occupiedCells = value.occupiedCells
-    .map((cell) => [Math.floor(cell.x), Math.floor(cell.y), Math.floor(cell.z)])
-    .sort((first, second) => first[0] - second[0] || first[1] - second[1] || first[2] - second[2]);
-  return JSON.stringify({
-    type: safeString(value.footprint.type, "Polygon"),
-    coordinates: normalizeCoordinates(value.footprint.coordinates),
-    baseY: Number(Number(value.footprint.baseY ?? 0).toFixed(6)),
-    height: Number(Number(value.footprint.height ?? 1).toFixed(6)),
-    occupiedCells,
-    mergeKey: value.mergeKey,
-  });
-}
-
-function semanticFootprintRing(value: unknown): Array<readonly [number, number]> {
-  const outer = Array.isArray(value) ? value : [];
-  const result = outer.map((value): readonly [number, number] | null => {
-    if (!Array.isArray(value) || value.length < 2) return null;
-    const x = Number(value[0]);
-    const z = Number(value[1]);
-    return Number.isFinite(x) && Number.isFinite(z) ? [x, z] : null;
-  }).filter((value): value is readonly [number, number] => value !== null);
-  if (result.length > 1
-    && Math.hypot(result[0]![0] - result[result.length - 1]![0], result[0]![1] - result[result.length - 1]![1]) < 1e-6) result.pop();
-  return result;
-}
-
-function semanticFootprintPolygonsFromFootprint(
-  footprint: Readonly<Record<string, unknown>>,
-): Array<Array<readonly [number, number]>> {
-  const coordinates = Array.isArray(footprint.coordinates) ? footprint.coordinates : [];
-  const rawPolygons = safeString(footprint.type, "Polygon") === "MultiPolygon"
-    ? coordinates
-    : [coordinates];
-  return rawPolygons.map((polygon) => (
-    semanticFootprintRing(Array.isArray(polygon) ? polygon[0] : null)
-  )).filter((polygon) => polygon.length >= 3);
-}
-
-function semanticFootprintPolygons(ref: SemanticChunkObjectRef): Array<Array<readonly [number, number]>> {
-  return semanticFootprintPolygonsFromFootprint(ref.footprint);
-}
-
-function createSemanticFootprintGeometry(
-  footprint: Readonly<Record<string, unknown>>,
-  fallbackBaseY: number,
-  cellSize: number,
-): THREE.ExtrudeGeometry | null {
-  const polygons = semanticFootprintPolygonsFromFootprint(footprint);
-  if (polygons.length === 0) return null;
-  const shapes = polygons.map((points) => {
-    const shape = new THREE.Shape();
-    shape.moveTo(points[0]![0] * cellSize, -points[0]![1] * cellSize);
-    for (const point of points.slice(1)) shape.lineTo(point[0] * cellSize, -point[1] * cellSize);
-    shape.closePath();
-    return shape;
-  });
-  const height = safeNumber(footprint.height, 1, { min: 0.01, max: 256 }) * cellSize;
-  const baseY = safeNumber(footprint.baseY, fallbackBaseY, {
-    min: -1_000_000,
-    max: 1_000_000,
-  }) * cellSize;
-  const geometry = new THREE.ExtrudeGeometry(shapes, {
-    depth: height,
-    bevelEnabled: false,
-    steps: 1,
-    curveSegments: 1,
-  });
-  geometry.rotateX(-Math.PI / 2);
-  geometry.translate(0, baseY, 0);
-  geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
-  return geometry;
-}
-
-function createParametricObjectMeshes(
-  ref: SemanticChunkObjectRef,
-  chunk: RuntimeChunkContent,
-  cellSize: number,
-): Readonly<{
-  meshes: readonly THREE.Mesh[];
-  materials: readonly THREE.Material[];
-  geometries: readonly THREE.BufferGeometry[];
-}> {
-  const profile = asRecord(ref.metadata.geometryProfile);
-  const profileId = safeString(profile["geometry.profile_id"], "").toLowerCase().replace(/-/g, "_");
-  const primitiveShape = safeString(profile["geometry.primitive_shape"], "box").toLowerCase().replace(/-/g, "_");
-  const axis = safeString(profile["geometry.axis"], "x").toLowerCase();
-  const interactionState = asRecord(ref.metadata.interactionState);
-  const anchor = ref.anchor ?? ref.occupiedCells[0] ?? { x: 0, y: 0, z: 0 };
-  const paletteEntry = chunk.paletteByBlockTypeId.get(ref.fillBlockTypeId) ?? null;
-  const maxWidth = Math.max(0.1, ref.dimensions.x - 0.04);
-  const maxHeight = Math.max(0.1, ref.dimensions.y - 0.04);
-  const maxDepth = Math.max(0.1, ref.dimensions.z - 0.04);
-  const dimension = (key: string, fallback: number, maximum: number): number => (
-    safeNumber(profile[key], fallback * 1000, { min: 1, max: 256_000 }) / 1000
-  ) * cellSize > maximum * cellSize
-    ? maximum * cellSize
-    : Math.max(0.025 * cellSize, safeNumber(profile[key], fallback * 1000, {
-        min: 1,
-        max: 256_000,
-      }) / 1000 * cellSize);
-  const width = dimension("dimensions.width_mm", 1, maxWidth);
-  const declaredHeight = dimension("dimensions.height_mm", 1, maxHeight);
-  const heightMode = safeString(profile["geometry.height_mode"], "dimensions").toLowerCase();
-  const heightFraction = safeNumber(profile["geometry.height_fraction"], heightMode === "half" ? 0.5 : 1, {
-    min: 0.01,
-    max: 32,
-  });
-  const height = profileId === "half_block" || heightMode === "half"
-    ? Math.min(maxHeight * cellSize, heightFraction * cellSize)
-    : declaredHeight;
-  const depth = dimension("dimensions.depth_mm", 0.12, maxDepth);
-  const baseX = anchor.x * cellSize;
-  const baseY = anchor.y * cellSize;
-  const baseZ = anchor.z * cellSize;
-  const meshes: THREE.Mesh[] = [];
-  const materials: THREE.Material[] = [];
-  const geometries: THREE.BufferGeometry[] = [];
-
-  const add = (
-    geometry: THREE.BufferGeometry,
-    material: THREE.Material,
-    part: string,
-  ): void => {
-    geometry.computeVertexNormals();
-    geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = `vplib:${ref.objectInstanceId}:${part}`;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.userData.objectInstanceId = ref.objectInstanceId;
-    mesh.userData.vplibParametric = true;
-    mesh.userData.vplibProfileId = profileId;
-    mesh.userData.vplibInteractionKind = safeString(interactionState.kind, "none");
-    mesh.userData.semanticObjectRef = ref;
-    meshes.push(mesh);
-    if (!materials.includes(material)) materials.push(material);
-    geometries.push(geometry);
-  };
-
-  const partMaterial = (color: unknown, opacity: unknown): THREE.Material => {
-    const material = createMaterial(paletteEntry);
-    const colorText = safeString(color, "");
-    if (/^#[0-9a-f]{6}$/i.test(colorText)) material.color.set(colorText);
-    const resolvedOpacity = safeNumber(opacity, 1, { min: 0, max: 1 });
-    if (resolvedOpacity < 0.999) {
-      material.transparent = true;
-      material.opacity = resolvedOpacity;
-      material.depthWrite = false;
-    }
-    return material;
-  };
-
-  const parsedParts = (() => {
-    const raw = profile["geometry.parts_json"];
-    if (Array.isArray(raw)) return raw;
-    if (typeof raw !== "string" || raw.trim().length === 0) return [];
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  })();
-
-  if (profileId === "composite_parts" && parsedParts.length > 0) {
-    for (const [index, rawPart] of parsedParts.slice(0, 64).entries()) {
-      const part = asRecord(rawPart);
-      const vector = (key: string, fallback: readonly [number, number, number]): readonly [number, number, number] => {
-        const value = part[key];
-        const array = Array.isArray(value) ? value : [];
-        return [
-          safeNumber(array[0], fallback[0], { min: -1000, max: 1000 }),
-          safeNumber(array[1], fallback[1], { min: -1000, max: 1000 }),
-          safeNumber(array[2], fallback[2], { min: -1000, max: 1000 }),
-        ];
-      };
-      const size = vector("size", [1, 1, 1]).map((component) => Math.max(0.001, Math.abs(component))) as [number, number, number];
-      const position = vector("position", [0, 0, 0]);
-      const rotation = vector("rotation", [0, 0, 0]);
-      const shape = safeString(part.shape, "box").toLowerCase();
-      let geometry: THREE.BufferGeometry;
-      if (["cylinder", "pipe"].includes(shape)) {
-        geometry = new THREE.CylinderGeometry(size[0] * cellSize * 0.5, size[0] * cellSize * 0.5, size[1] * cellSize, 20);
-      } else if (shape === "wedge") {
-        const wedge = new THREE.BoxGeometry(size[0] * cellSize, size[1] * cellSize, size[2] * cellSize);
-        const positions = wedge.getAttribute("position");
-        for (let vertex = 0; vertex < positions.count; vertex += 1) {
-          if (positions.getZ(vertex) < 0) positions.setY(vertex, positions.getY(vertex) - size[1] * cellSize * 0.5);
-        }
-        positions.needsUpdate = true;
-        geometry = wedge;
-      } else {
-        geometry = new THREE.BoxGeometry(size[0] * cellSize, size[1] * cellSize, size[2] * cellSize);
-      }
-      geometry.rotateX(rotation[0] * Math.PI / 180);
-      geometry.rotateY(rotation[1] * Math.PI / 180);
-      geometry.rotateZ(rotation[2] * Math.PI / 180);
-      geometry.translate(
-        baseX + (position[0] + 0.5) * cellSize,
-        baseY + (position[1] + size[1] * 0.5) * cellSize,
-        baseZ + (position[2] + 0.5) * cellSize,
-      );
-      add(geometry, partMaterial(part.color, part.opacity), safeString(part.part_id ?? part.id, `part-${index + 1}`));
-    }
-    return { meshes, materials, geometries };
-  }
-
-  if (profileId === "pipe_segment" || primitiveShape === "pipe") {
-    const length = dimension("dimensions.length_mm", 1, axis === "y" ? maxHeight : axis === "z" ? maxDepth : maxWidth);
-    const diameter = Math.max(
-      0.045 * cellSize,
-      Math.min(
-        Math.max(0.06 * cellSize, Math.min(height, depth)),
-        0.86 * cellSize,
-      ),
-    );
-    const geometry = new THREE.CylinderGeometry(diameter * 0.5, diameter * 0.5, length, 20, 1, false);
-    if (axis === "x") geometry.rotateZ(Math.PI / 2);
-    if (axis === "z") geometry.rotateX(Math.PI / 2);
-    geometry.translate(
-      baseX + (axis === "x" ? length * 0.5 : cellSize * 0.5),
-      baseY + (axis === "y" ? length * 0.5 : cellSize * 0.5),
-      baseZ + (axis === "z" ? length * 0.5 : cellSize * 0.5),
-    );
-    add(geometry, createMaterial(paletteEntry), "pipe");
-    return { meshes, materials, geometries };
-  }
-
-  if (profileId === "vertical_cylinder" || primitiveShape === "cylinder") {
-    const diameter = Math.max(0.08 * cellSize, Math.min(width, depth, ref.dimensions.x * cellSize * 0.94));
-    const geometry = new THREE.CylinderGeometry(diameter * 0.5, diameter * 0.5, height, 24, 1, true);
-    geometry.translate(baseX + ref.dimensions.x * cellSize * 0.5, baseY + height * 0.5, baseZ + ref.dimensions.z * cellSize * 0.5);
-    add(geometry, createMaterial(paletteEntry), "cylinder");
-    return { meshes, materials, geometries };
-  }
-
-  if (profileId === "conveyor_segment" || primitiveShape === "conveyor") {
-    const bodyWidth = axis === "z" ? Math.min(width, 0.72 * cellSize) : Math.min(depth, 0.72 * cellSize);
-    const bodyLength = axis === "z" ? depth : width;
-    const beltThickness = Math.max(0.055 * cellSize, Math.min(height, 0.18 * cellSize));
-    const centerX = baseX + ref.dimensions.x * cellSize * 0.5;
-    const centerZ = baseZ + ref.dimensions.z * cellSize * 0.5;
-    const belt = new THREE.BoxGeometry(
-      axis === "z" ? bodyWidth : bodyLength,
-      beltThickness,
-      axis === "z" ? bodyLength : Math.min(depth, 0.72 * cellSize),
-    );
-    belt.translate(centerX, baseY + beltThickness * 1.6, centerZ);
-    const beltMaterial = partMaterial("#334155", 1);
-    add(belt, beltMaterial, "belt");
-    const rollerMaterial = partMaterial("#94a3b8", 1);
-    for (const offset of [-0.34, 0, 0.34]) {
-      const roller = new THREE.CylinderGeometry(0.075 * cellSize, 0.075 * cellSize, Math.min(depth, 0.74 * cellSize), 16);
-      roller.rotateZ(Math.PI / 2);
-      if (axis === "z") roller.rotateY(Math.PI / 2);
-      roller.translate(
-        centerX + (axis === "z" ? 0 : offset * cellSize),
-        baseY + beltThickness * 2.15,
-        centerZ + (axis === "z" ? offset * cellSize : 0),
-      );
-      add(roller, rollerMaterial, `roller-${offset}`);
-    }
-    return { meshes, materials, geometries };
-  }
-
-  if (profileId === "stair_run" || primitiveShape === "stairs") {
-    const steps = Math.max(2, Math.min(16, Math.round(Math.max(width, depth) / (0.22 * cellSize))));
-    const run = axis === "x" ? width : depth;
-    const stairWidth = axis === "x" ? depth : width;
-    const material = createMaterial(paletteEntry);
-    for (let index = 0; index < steps; index += 1) {
-      const stepLength = run / steps;
-      const stepHeight = height * (index + 1) / steps;
-      const geometry = new THREE.BoxGeometry(
-        axis === "x" ? stepLength : stairWidth,
-        stepHeight,
-        axis === "x" ? stairWidth : stepLength,
-      );
-      geometry.translate(
-        baseX + (axis === "x" ? stepLength * (index + 0.5) : ref.dimensions.x * cellSize * 0.5),
-        baseY + stepHeight * 0.5,
-        baseZ + (axis === "x" ? ref.dimensions.z * cellSize * 0.5 : stepLength * (index + 0.5)),
-      );
-      add(geometry, material, `step-${index + 1}`);
-    }
-    return { meshes, materials, geometries };
-  }
-
-  if (["block", "half_block", "slab", "wall_segment", "beam", "column"].includes(profileId)) {
-    const geometry = new THREE.BoxGeometry(width, height, depth);
-    geometry.translate(
-      baseX + ref.dimensions.x * cellSize * 0.5,
-      baseY + height * 0.5,
-      baseZ + ref.dimensions.z * cellSize * 0.5,
-    );
-    add(geometry, createMaterial(paletteEntry), profileId);
-    return { meshes, materials, geometries };
-  }
-
-  if (profileId === "thin_window") {
-    const centerX = baseX + ref.dimensions.x * cellSize * 0.5;
-    const centerY = baseY + height * 0.5;
-    const centerZ = baseZ + cellSize * 0.5;
-    const frame = Math.max(0.045 * cellSize, Math.min(width, height) * 0.085);
-    const frameDepth = Math.max(0.055 * cellSize, Math.min(depth, 0.16 * cellSize));
-    const frameMaterial = createMaterial(paletteEntry);
-    const paneMaterial = new THREE.MeshPhysicalMaterial({
-      color: 0x9bdcf2,
-      transparent: true,
-      opacity: 0.38,
-      roughness: 0.08,
-      metalness: 0,
-      transmission: 0.35,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const pane = new THREE.BoxGeometry(Math.max(frame, width - frame * 2), Math.max(frame, height - frame * 2), Math.max(0.018 * cellSize, frameDepth * 0.22));
-    pane.translate(centerX, centerY, centerZ);
-    add(pane, paneMaterial, "glass");
-    [
-      [width, frame, centerX, baseY + frame * 0.5],
-      [width, frame, centerX, baseY + height - frame * 0.5],
-      [frame, Math.max(frame, height - frame * 2), baseX + (ref.dimensions.x * cellSize - width) * 0.5 + frame * 0.5, centerY],
-      [frame, Math.max(frame, height - frame * 2), baseX + (ref.dimensions.x * cellSize + width) * 0.5 - frame * 0.5, centerY],
-    ].forEach((entry, index) => {
-      const geometry = new THREE.BoxGeometry(entry[0]!, entry[1]!, frameDepth);
-      geometry.translate(entry[2]!, entry[3]!, centerZ);
-      add(geometry, frameMaterial, `frame-${index}`);
-    });
-    return { meshes, materials, geometries };
-  }
-
-  if (profileId === "hinged_door") {
-    const panelDepth = Math.max(0.055 * cellSize, Math.min(depth, 0.18 * cellSize));
-    const frameSize = Math.max(0.045 * cellSize, Math.min(width * 0.07, 0.08 * cellSize));
-    const frameMaterial = partMaterial("#334155", 1);
-    [
-      [frameSize, height, baseX + frameSize * 0.5, baseY + height * 0.5],
-      [frameSize, height, baseX + width - frameSize * 0.5, baseY + height * 0.5],
-      [width, frameSize, baseX + width * 0.5, baseY + height - frameSize * 0.5],
-    ].forEach((entry, index) => {
-      const frameGeometry = new THREE.BoxGeometry(entry[0]!, entry[1]!, panelDepth * 1.25);
-      frameGeometry.translate(entry[2]!, entry[3]!, baseZ + cellSize * 0.5);
-      add(frameGeometry, frameMaterial, `door-frame-${index + 1}`);
-    });
-    const geometry = new THREE.BoxGeometry(width, height, panelDepth);
-    geometry.translate(width * 0.5, height * 0.5, 0);
-    const open = safeBoolean(interactionState.open, false);
-    if (open) geometry.rotateY(-Math.PI / 2);
-    geometry.translate(baseX + 0.035 * cellSize, baseY, baseZ + cellSize * 0.5);
-    add(geometry, createMaterial(paletteEntry), "door-panel");
-    const handle = new THREE.SphereGeometry(Math.max(0.025 * cellSize, frameSize * 0.42), 14, 10);
-    handle.translate(width * 0.82, height * 0.52, -panelDepth * 0.62);
-    if (open) handle.rotateY(-Math.PI / 2);
-    handle.translate(baseX + 0.035 * cellSize, baseY, baseZ + cellSize * 0.5);
-    add(handle, partMaterial("#d4af37", 1), "door-handle");
-    return { meshes, materials, geometries };
-  }
-
-  return { meshes, materials, geometries };
-}
-
-function createSemanticRoomFloorGeometry(
-  footprint: Readonly<Record<string, unknown>>,
-  fallbackBaseY: number,
-  cellSize: number,
-): THREE.ShapeGeometry | null {
-  const polygons = semanticFootprintPolygonsFromFootprint(footprint);
-  if (polygons.length === 0) return null;
-  const shapes = polygons.map((points) => {
-    const shape = new THREE.Shape();
-    shape.moveTo(points[0]![0] * cellSize, -points[0]![1] * cellSize);
-    for (const point of points.slice(1)) shape.lineTo(point[0] * cellSize, -point[1] * cellSize);
-    shape.closePath();
-    return shape;
-  });
-  const baseY = safeNumber(footprint.baseY, fallbackBaseY, {
-    min: -1_000_000,
-    max: 1_000_000,
-  }) * cellSize;
-  const geometry = new THREE.ShapeGeometry(shapes);
-  geometry.rotateX(-Math.PI / 2);
-  geometry.translate(0, baseY + Math.max(0.018, cellSize * 0.018), 0);
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
-  return geometry;
-}
-
-function createSemanticRoomLabel(
-  ref: SemanticChunkObjectRef,
-  cellSize: number,
-): THREE.Sprite | null {
-  if (typeof document === "undefined") return null;
-  const polygons = semanticFootprintPolygons(ref);
-  const points = polygons.flat();
-  if (points.length < 3) return null;
-  const minX = Math.min(...points.map((point) => point[0]));
-  const maxX = Math.max(...points.map((point) => point[0]));
-  const minZ = Math.min(...points.map((point) => point[1]));
-  const maxZ = Math.max(...points.map((point) => point[1]));
-  const label = safeString(ref.metadata.label, "Raum");
-  const fallbackArea = Math.max(0, (maxX - minX) * (maxZ - minZ));
-  const area = safeNumber(ref.metadata.areaM2, fallbackArea, { min: 0, max: 10_000_000 });
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 176;
-  const context = canvas.getContext("2d");
-  if (!context) return null;
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = "rgba(255,255,255,.92)";
-  context.strokeStyle = "rgba(21,128,61,.7)";
-  context.lineWidth = 5;
-  context.beginPath();
-  context.roundRect(8, 8, canvas.width - 16, canvas.height - 16, 24);
-  context.fill();
-  context.stroke();
-  context.fillStyle = "#14532d";
-  context.font = "700 54px system-ui, sans-serif";
-  context.textAlign = "center";
-  context.fillText(label.slice(0, 32), canvas.width / 2, 74);
-  context.fillStyle = "#166534";
-  context.font = "600 42px system-ui, sans-serif";
-  context.fillText(`${area.toFixed(2)} m²`, canvas.width / 2, 132);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  const material = new THREE.SpriteMaterial({ map: texture, depthTest: false, depthWrite: false });
-  const sprite = new THREE.Sprite(material);
-  const baseY = safeNumber(ref.footprint.baseY, ref.occupiedCells[0]?.y ?? 0, {
-    min: -1_000_000,
-    max: 1_000_000,
-  });
-  sprite.position.set((minX + maxX) * 0.5 * cellSize, (baseY + 0.08) * cellSize, (minZ + maxZ) * 0.5 * cellSize);
-  const width = Math.max(2.8, Math.min(7, (maxX - minX) * 0.65)) * cellSize;
-  sprite.scale.set(width, width * (canvas.height / canvas.width), 1);
-  sprite.renderOrder = 96;
-  sprite.userData.semanticRoomLabel = true;
-  sprite.userData.objectInstanceId = ref.objectInstanceId;
-  return sprite;
-}
-
-function semanticFootprintWithPolygons(
-  footprint: Readonly<Record<string, unknown>>,
-  polygons: readonly (readonly (readonly [number, number])[])[],
-): Readonly<Record<string, unknown>> {
-  const coordinates = polygons.map((polygon) => [[...polygon, polygon[0]!]]);
-  return polygons.length === 1
-    ? { ...footprint, type: "Polygon", coordinates: coordinates[0] }
-    : { ...footprint, type: "MultiPolygon", coordinates };
-}
-
-function semanticFootprintsTouch(first: SemanticChunkObjectRef, second: SemanticChunkObjectRef): boolean {
-  const firstPolygons = semanticFootprintPolygons(first);
-  const secondPolygons = semanticFootprintPolygons(second);
-  if (firstPolygons.length === 0 || secondPolygons.length === 0) return false;
-  const bounds = (points: readonly (readonly [number, number])[]) => ({
-    minX: Math.min(...points.map((point) => point[0])),
-    maxX: Math.max(...points.map((point) => point[0])),
-    minZ: Math.min(...points.map((point) => point[1])),
-    maxZ: Math.max(...points.map((point) => point[1])),
-  });
-  const tolerance = 0.03;
-  return firstPolygons.some((firstPoints) => secondPolygons.some((secondPoints) => {
-    const a = bounds(firstPoints);
-    const b = bounds(secondPoints);
-    return a.minX <= b.maxX + tolerance && a.maxX + tolerance >= b.minX
-      && a.minZ <= b.maxZ + tolerance && a.maxZ + tolerance >= b.minZ;
-  }));
-}
-
-function coalesceSemanticObjectRefs(refs: readonly SemanticChunkObjectRef[]): readonly SemanticChunkObjectRef[] {
-  const result: SemanticChunkObjectRef[] = [];
-  for (const ref of refs) {
-    const index = ref.mergeKey
-      ? result.findIndex((candidate) => candidate.mergeKey === ref.mergeKey
-        && candidate.objectTypeId === ref.objectTypeId
-        && ref.objectTypeId !== "space_room"
-        && ref.objectTypeId !== "planning_build_area"
-        && candidate.fillBlockTypeId === ref.fillBlockTypeId
-        && semanticFootprintsTouch(candidate, ref))
-      : -1;
-    if (index < 0) {
-      result.push(ref);
-      continue;
-    }
-    const current = result[index]!;
-    const polygons = [...semanticFootprintPolygons(current), ...semanticFootprintPolygons(ref)];
-    result[index] = {
-      ...current,
-      objectInstanceId: `${current.objectInstanceId}+${ref.objectInstanceId}`,
-      footprint: semanticFootprintWithPolygons(current.footprint, polygons),
-      occupiedCells: [...current.occupiedCells, ...ref.occupiedCells],
-    };
-  }
-  return result;
-}
-
-export function chunkWithoutSemanticObjectCells(
-  chunk: RuntimeChunkContent,
-  refs: readonly SemanticChunkObjectRef[],
-): RuntimeChunkContent {
-  if (refs.length === 0) return chunk;
-  const cells = [...chunk.cells];
-  for (const ref of coalesceSemanticObjectRefs(refs)) {
-    if (ref.metadata.voxelOccupancy === "none") continue;
-    for (const position of ref.occupiedCells) {
-      const localX = position.x - chunk.chunkX * chunk.chunkSize;
-      const localY = position.y - chunk.chunkY * chunk.chunkSize;
-      const localZ = position.z - chunk.chunkZ * chunk.chunkSize;
-      if (localX < 0 || localY < 0 || localZ < 0
-        || localX >= chunk.chunkSize || localY >= chunk.chunkSize || localZ >= chunk.chunkSize) continue;
-      cells[localCellIndex(localX, localY, localZ, chunk.chunkSize)] = 0;
-    }
-  }
-  return { ...chunk, cells };
-}
-
-export function appendSemanticObjectMeshes(
-  record: ChunkMeshRecord,
-  chunk: RuntimeChunkContent,
-  refs: readonly SemanticChunkObjectRef[],
-  workerConstruction?: { groups: readonly PreparedConstructionMeshGroup[]; buffers: readonly ConstructionMeshWorkerBuffer[] },
-): ChunkMeshRecord {
-  const semanticMeshes: THREE.Mesh[] = [];
-  const semanticMaterials: THREE.Material[] = [];
-  const semanticGeometries: THREE.BufferGeometry[] = [];
-  for (const ref of coalesceSemanticObjectRefs(refs)) {
-    if (ref.objectTypeId === "building_facade_source") continue;
-    if (ref.primaryChunkKey !== chunk.chunkKey && ref.metadata.renderProfile !== "construction-grid") continue;
-    const cellSize = safeNumber(chunk.cellSize, 1, { min: 0.000001, max: 1_000 });
-    if (isVplibParametricObjectRef(ref)) {
-      const parametric = createParametricObjectMeshes(ref, chunk, cellSize);
-      for (const mesh of parametric.meshes) record.group.add(mesh);
-      semanticMeshes.push(...parametric.meshes);
-      semanticMaterials.push(...parametric.materials);
-      semanticGeometries.push(...parametric.geometries);
-      continue;
-    }
-    if (ref.objectTypeId === "building_roof") {
-      const roofCalculation = roofCalculationForScene(
-        ref.objectInstanceId,
-        ref.metadata.roofCalculation,
-        chunk.chunkRevision,
-      );
-      const roof = createRoofCalculationMeshes(roofCalculation, {
-        scale: cellSize,
-        semanticObjectRef: ref,
-        objectInstanceId: ref.objectInstanceId,
-      });
-      for (const mesh of roof.meshes) record.group.add(mesh);
-      semanticMeshes.push(...roof.meshes);
-      semanticMaterials.push(...roof.materials);
-      semanticGeometries.push(...roof.geometries);
-      const settings = normalizeSolarSettings(ref.metadata.solar);
-      const solar = createSolarMesh(buildSolarLayout(roofCalculation, settings), settings.module);
-      if (solar) {
-        solar.scale.setScalar(cellSize);
-        solar.userData = { ...roof.meshes[0]?.userData, semanticRoof: true,
-          objectInstanceId: ref.objectInstanceId, semanticObjectRef: ref, solarArray: true };
-        record.group.add(solar);
-        semanticMeshes.push(solar);
-        semanticMaterials.push(solar.material as THREE.Material);
-        semanticGeometries.push(solar.geometry);
-      }
-      continue;
-    }
-    if (ref.metadata.renderProfile === "construction-grid") {
-      if (workerConstruction) continue;
-      // Runtime refs repeat the complete object's cells in each chunk, but
-      // deletion updates only the owning chunk. Render each address in that
-      // chunk so a stale copy in the primary chunk cannot resurrect it.
-      const cells = survivingConstructionCells(ref.metadata.constructionCells, ref.occupiedCells)
-        .filter((cell) => Math.floor(cell.x / chunk.chunkSize) === chunk.chunkX
-          && Math.floor(cell.y / chunk.chunkSize) === chunk.chunkY
-          && Math.floor(cell.z / chunk.chunkSize) === chunk.chunkZ);
-      for (const [blockTypeId, materialCells] of constructionCellMaterialGroups(cells, ref.fillBlockTypeId, Boolean(ref.metadata.lod2BuildingId))) {
-        const palette = ref.metadata.lod2BuildingId
-          ? { blockTypeId: "lod2_exterior_wall" }
-          : chunk.paletteByBlockTypeId.get(blockTypeId) ?? { blockTypeId };
-        const material = createMaterial(palette);
-        const mesh = createConstructionCellMesh(materialCells, material, cellSize);
-        if (mesh) {
-          mesh.name = `construction:${ref.objectInstanceId}:${blockTypeId}`;
-          mesh.userData.semanticObjectRef = ref;
-          mesh.userData.objectInstanceId = ref.objectInstanceId;
-          mesh.userData.constructionGrid = true;
-          mesh.userData.constructionCells = materialCells;
-          record.group.add(mesh);
-          semanticMeshes.push(mesh);
-          semanticMaterials.push(material);
-          semanticGeometries.push(mesh.geometry);
-        } else material.dispose();
-      }
-      continue;
-    }
-    // Line-brush storeys deliberately persist a semantic object reference and
-    // real whole block cells.  The normal chunk mesher is their authoritative
-    // renderer so every wall/slab block remains individually targetable and
-    // breakable; drawing a second footprint prism here would hide that truth.
-    if (ref.metadata.renderProfile === "voxel-only") continue;
-    const geometry = createSemanticFootprintGeometry(
-      ref.footprint,
-      ref.occupiedCells[0]?.y ?? 0,
-      cellSize,
-    );
-    const isPlanningBuildArea = ref.objectTypeId === "planning_build_area";
-    const roomGeometry = ref.objectTypeId === "space_room" || isPlanningBuildArea
-      ? createSemanticRoomFloorGeometry(ref.footprint, ref.occupiedCells[0]?.y ?? 0, cellSize)
-      : null;
-    const selectedGeometry = roomGeometry ?? geometry;
-    if (!selectedGeometry) continue;
-    if (roomGeometry && geometry) geometry.dispose();
-    const paletteEntry = chunk.paletteByBlockTypeId.get(ref.fillBlockTypeId) ?? null;
-    const material = ref.objectTypeId === "space_room" || isPlanningBuildArea
-      ? new THREE.MeshBasicMaterial({
-          color: isPlanningBuildArea ? 0x0f766e : 0x22c55e,
-          transparent: true,
-          opacity: isPlanningBuildArea ? 0.28 : 0.22,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-          toneMapped: false,
-        })
-      : createMaterial(paletteEntry);
-    const mesh = new THREE.Mesh(selectedGeometry, material);
-    mesh.name = `semantic:${ref.objectInstanceId}`;
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-    mesh.userData.objectInstanceId = ref.objectInstanceId;
-    mesh.userData.semanticFootprint = true;
-    mesh.userData.semanticRoom = ref.objectTypeId === "space_room";
-    mesh.userData.semanticPlanningBuildArea = isPlanningBuildArea;
-    mesh.userData.semanticObjectRef = ref;
-    mesh.userData.roomType = ref.metadata.roomType;
-    mesh.userData.roomLabel = ref.metadata.label;
-    record.group.add(mesh);
-    if (ref.objectTypeId === "space_room" || isPlanningBuildArea) {
-      const label = createSemanticRoomLabel(ref, cellSize);
-      if (label) {
-        record.group.add(label);
-        semanticMaterials.push(label.material);
-      }
-    }
-    semanticMeshes.push(mesh);
-    semanticMaterials.push(material);
-    semanticGeometries.push(selectedGeometry);
-  }
-  if (workerConstruction) {
-    for (const buffer of workerConstruction.buffers) {
-      const group = workerConstruction.groups[buffer.id];
-      if (!group) continue;
-      const palette = group.ref.metadata.lod2BuildingId ? { blockTypeId: 'lod2_exterior_wall' }
-        : chunk.paletteByBlockTypeId.get(group.blockTypeId) ?? { blockTypeId: group.blockTypeId };
-      const material = createMaterial(palette);
-      const mesh = createConstructionMeshFromWorker(buffer, group, material);
-      record.group.add(mesh); semanticMeshes.push(mesh); semanticMaterials.push(material); semanticGeometries.push(mesh.geometry);
-    }
-  } else removeConstructionMeshInterfaces(semanticMeshes);
-  return {
-    ...record,
-    meshes: [...record.meshes, ...semanticMeshes],
-    materials: [...record.materials, ...semanticMaterials],
-    geometries: [...record.geometries, ...semanticGeometries],
-  };
-}
-
-function createChunkMeshRecordFromWorkerResult(
-  chunk: RuntimeChunkContent,
-  result: ChunkMeshWorkerResult,
-): ChunkMeshRecord {
-  const group = new THREE.Group();
-  group.name = `chunk:${chunk.chunkKey}`;
-  group.userData.chunkKey = chunk.chunkKey;
-  group.userData.chunkMeshWorkerBuildMs = result.buildMs;
-  const meshes: THREE.Mesh[] = [];
-  const materials: THREE.Material[] = [];
-  const geometries: THREE.BufferGeometry[] = [];
-
-  for (const buffers of result.buffers) {
-    const entry = chunk.paletteByCellValue.get(buffers.cellValue) ?? null;
-    const material = createMaterial(entry);
-    material.name = materialKeyForCellValue(buffers.cellValue);
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.BufferAttribute(buffers.positions, 3));
-    geometry.setAttribute("normal", new THREE.BufferAttribute(buffers.normals, 3));
-    geometry.setAttribute("uv", new THREE.BufferAttribute(buffers.uvs, 2));
-    geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
-    geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
-
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = `chunk:${chunk.chunkKey}:cell:${buffers.cellValue}`;
-    mesh.frustumCulled = true;
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-    mesh.userData.chunkKey = chunk.chunkKey;
-    mesh.userData.cellValue = buffers.cellValue;
-    mesh.userData.quadCount = buffers.quadCount;
-    group.add(mesh);
-    meshes.push(mesh);
-    materials.push(material);
-    geometries.push(geometry);
-  }
-
-  group.userData.quadCount = result.quadCount;
-  group.userData.triangleCount = result.triangleCount;
-  return {
-    chunkKey: chunk.chunkKey,
-    group,
-    meshes,
-    materials,
-    geometries,
-    quadCount: result.quadCount,
-    triangleCount: result.triangleCount,
-  };
-}
-
 export function createRenderer(
   canvas: HTMLCanvasElement,
   bootstrap: EditorBootstrap,
 ): THREE.WebGLRenderer {
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    // Native MSAA multiplies the cost of every full-resolution terrain and
-    // shadow pass. Crisp voxel edges remain readable without it and this keeps
-    // the interactive viewport inside its frame budget on integrated GPUs.
-    antialias: false,
+  // The world keeps native MSAA off to avoid multiplying terrain pass costs.
+  return createEditorRenderer(THREE, canvas, {
     alpha: safeBoolean(bootstrap.render.alpha, false),
-    powerPreference: "high-performance",
+    clearColor: safeString(bootstrap.render.clearColor, DEFAULT_CLEAR_COLOR),
+    shadows: true,
   });
-
-  renderer.setClearColor(
-    new THREE.Color(safeString(bootstrap.render.clearColor, DEFAULT_CLEAR_COLOR)),
-    1,
-  );
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
-  renderer.shadowMap.enabled = true;
-
-  return renderer;
 }
 
 function createScene(bootstrap: EditorBootstrap): THREE.Scene {
@@ -2479,6 +1405,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
   let lastCameraChunkKey: string | null = null;
   let queuedCameraChunk: ChunkCoordinates | null = null;
   let visibilityLoadInFlight = false;
+  let initialStreamingOwner: string | null = null;
   let visibilityRetryAttempt = 0;
   let visibilityRetryAtMs = 0;
   let lastError: Record<string, unknown> | null = null;
@@ -2490,10 +1417,6 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
   let worldEditTargetMaxDistance = DEFAULT_TARGET_MAX_DISTANCE;
   let placementConstraintHandler: ScenePlacementConstraintHandler | null = null;
   let placementGeometryHandler: ScenePlacementGeometryHandler | null = null;
-  const pendingSemanticMigrations = new Map<string, PendingSemanticMigration>();
-  const settledSemanticMigrationKeys = new Set<string>();
-  let semanticMigrationTimerId: number | null = null;
-  let semanticMigrationInFlight = false;
   let commandChunkRenderScheduled = false;
   let optimisticBlockEditSequence = 0;
   let blockCommandsInFlight = 0;
@@ -2549,7 +1472,11 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
   let optimisticOverlayRoot: THREE.Group | null = null;
   let optimisticOverlayGeometry: THREE.BoxGeometry | null = null;
   let geodataOverlayScene: GeodataOverlaySceneHandle | null = null;
+  let mobileWalk: ReturnType<typeof createMobileWalk> = null;
+  let mobileScanPreview: ReturnType<typeof createMobileScanPreview> | null = null;
   let geodataOverlaySyncTimerId: number | null = null;
+  let geodataOverlaySyncRunning = false;
+  let geodataOverlaySyncAgain = false;
   let geodataOverlaySyncReason = "scene-runtime.geodata-overlays";
   let resizeObserver: EditorResizeObserverHandle | null = null;
   let inputController: EditorInputControllerHandle | null = null;
@@ -2566,8 +1493,20 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
   let sourceUnsubscribe: (() => void) | null = null;
   let userInventoryFrameMessageListener: ((event: MessageEvent) => void) | null = null;
 
+  const renderBudget = createRenderBudgetController();
+  const renderDependencies = createRenderDependencyTracker();
+  const worldPresentation = createWorldPresentation(renderBudget);
+  const queryScene = createSceneQuery(() => scene, () => chunksRoot,
+    function* () { for (const record of chunkMeshes.values()) yield record.group; });
+  const deferredChunkMeshKeys = new Set<string>();
+  const meshBuildFailures = new Map<string, number>();
   const chunkMeshes = new Map<string, ChunkMeshRecord>();
   let sceneMeshRevision = 0;
+  let registryRenderTimer: ReturnType<typeof setTimeout> | number | null = null;
+  let registryRenderReason = '';
+  let lastRegistryRenderRevision = -1;
+  let lastRegistryVisibleKeys: readonly string[] | null = null;
+  let lastRegistryWarmCount = -1;
   const sceneMeshIndex = createSceneMeshIndex();
   function indexedSceneMeshes() {
     return sceneMeshIndex.read(sceneMeshRevision, chunkMeshes.values(), (key, mesh) =>
@@ -2877,6 +1816,12 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
         chunkMeshFallbackTimerId = null;
       }
       pendingChunkMeshKeys.length = 0;
+      deferredChunkMeshKeys.clear();
+      if (registryRenderTimer !== null) { clearTimeout(registryRenderTimer); registryRenderTimer = null; }
+      lastRegistryRenderRevision = -1; lastRegistryVisibleKeys = null; lastRegistryWarmCount = -1;
+      meshBuildFailures.clear();
+      renderDependencies.clear();
+      worldPresentation.clear();
       pendingChunkMeshKeySet.clear();
       wantedChunkMeshKeys = new Set<string>();
       visibleChunkMeshKeys = new Set<string>();
@@ -3008,152 +1953,27 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
     };
   }
 
-  function scheduleSemanticMigration(delayMs = 500): void {
-    if (destroyed || semanticMigrationInFlight || semanticMigrationTimerId !== null
-      || pendingSemanticMigrations.size === 0) return;
-    semanticMigrationTimerId = window.setTimeout(() => {
-      semanticMigrationTimerId = null;
-      void flushSemanticMigrations();
-    }, delayMs);
-  }
-
-  function enqueueSemanticMigration(
-    chunkKey: string,
-    position: ChunkApiWorldPosition,
-    blockTypeId: string,
-    semantic: SceneSemanticPlacement,
-    objectInstanceId: string | null = null,
-  ): void {
-    const key = [
-      position.x,
-      position.y,
-      position.z,
-      objectInstanceId ?? "legacy-set-block",
-      semanticPlacementFingerprint(semantic),
-    ].join(":");
-    if (settledSemanticMigrationKeys.has(key) || pendingSemanticMigrations.has(key)) return;
-    pendingSemanticMigrations.set(key, {
-      key,
-      chunkKey,
-      position,
-      blockTypeId,
-      semantic,
-      objectInstanceId,
-      attempts: 0,
-    });
-    refs.root.dataset.sceneRuntimePendingSemanticMigrations = String(pendingSemanticMigrations.size);
-    scheduleSemanticMigration();
-  }
-
-  async function flushSemanticMigrations(): Promise<void> {
-    if (destroyed || semanticMigrationInFlight || pendingSemanticMigrations.size === 0) return;
-    // Do not compete with camera streaming/mesh preparation. The conversion is
-    // persistent metadata work and can safely wait until the visible geometry
-    // is ready.
-    if (pendingChunkMeshKeys.length > 0 || chunkMeshBuildInFlight || blockCommandsInFlight > 0) {
-      scheduleSemanticMigration(350);
-      return;
-    }
-    semanticMigrationInFlight = true;
-    refs.root.dataset.sceneRuntimeSemanticMigrationBusy = "true";
-    let migratedCount = 0;
-    let failedCount = 0;
-    try {
-      const source = worldRuntime.getSource();
-      const batch = [...pendingSemanticMigrations.values()].slice(0, 24);
-      for (const migration of batch) {
-        if (destroyed) break;
-        const payload: ChunkApiCommandPayload = {
-          type: "PlaceObject",
-          userId: "editor_user",
-          sessionId: "parcel_grid_geometry_migration",
-          ...(migration.objectInstanceId ? { objectInstanceId: migration.objectInstanceId } : {}),
-          position: migration.position,
-          blockTypeId: migration.blockTypeId,
-          objectTypeId: "parcel_grid_body",
-          objectKind: "semantic_footprint",
-          dimensions: { x: 1, y: 1, z: 1 },
-          footprint: migration.semantic.footprint,
-          occupiedCells: migration.semantic.occupiedCells,
-          metadata: {
-            schemaVersion: "vectoplan-parcel-grid-body.v1",
-            mergeKey: migration.semantic.mergeKey,
-            migratedFrom: "legacy-set-block",
-            sourceChunkKey: migration.chunkKey,
-          },
-        };
-        const result = await source.sendCommand(payload, {
-          reason: "scene-runtime.persist-parcel-grid-geometry",
-          reloadDirtyChunks: false,
-        });
-        if (isChunkApiFailedResult(result)) {
-          migration.attempts += 1;
-          failedCount += 1;
-          logWarn(logger, "Persistent parcel-grid migration failed.", {
-            position: migration.position,
-            blockTypeId: migration.blockTypeId,
-            objectInstanceId: migration.objectInstanceId,
-            attempt: migration.attempts,
-            error: result.error,
-          });
-          // A failed write is not settled. Keep a bounded retry in the idle
-          // queue; after three attempts a later remesh may enqueue it again.
-          if (migration.attempts >= 3) pendingSemanticMigrations.delete(migration.key);
-          continue;
-        }
-        pendingSemanticMigrations.delete(migration.key);
-        settledSemanticMigrationKeys.add(migration.key);
-        migratedCount += 1;
-        const commandResult = commandResultFromUnknown(result);
-        for (const key of commandResult?.changedChunks ?? []) blockReconcileChunkKeys.add(key);
-      }
-      if (migratedCount > 0) scheduleBlockCommandReconcile("scene-runtime.persist-parcel-grid-geometry");
-      refs.root.dataset.sceneRuntimeSemanticMigrationsPersisted = String(
-        safeInteger(refs.root.dataset.sceneRuntimeSemanticMigrationsPersisted, 0, { min: 0 }) + migratedCount,
-      );
-      refs.root.dataset.sceneRuntimeSemanticMigrationFailures = String(
-        safeInteger(refs.root.dataset.sceneRuntimeSemanticMigrationFailures, 0, { min: 0 }) + failedCount,
-      );
-    } finally {
-      semanticMigrationInFlight = false;
-      refs.root.dataset.sceneRuntimeSemanticMigrationBusy = "false";
-      refs.root.dataset.sceneRuntimePendingSemanticMigrations = String(pendingSemanticMigrations.size);
-      if (!destroyed && pendingSemanticMigrations.size > 0) scheduleSemanticMigration(120);
-    }
-  }
-
   async function buildChunkMeshRecord(chunk: RuntimeChunkContent): Promise<ChunkMeshRecord> {
     const prepareStartedAtMs = nowMs();
-    const persistedSemanticRefs = semanticObjectRefs(chunk).map((ref) => {
-      if (!shouldAdaptSemanticObjectToParcelGrid(ref)) return ref;
-      if (!placementGeometryHandler) return ref;
+    const generation = chunkMeshBuildGeneration;
+    const persistedSemanticRefs: SemanticChunkObjectRef[] = [];
+    const persistedCells = new Set<string>();
+    for (const ref of semanticObjectRefs(chunk)) {
+      await renderBudget.checkpoint();
+      let adapted = ref;
       const anchor = ref.occupiedCells[0];
-      if (!anchor) return ref;
-      const currentGeometry = placementGeometryHandler(anchor, { currentFootprint: ref.footprint });
-      if (!currentGeometry || currentGeometry.kind !== "parcel-grid-prism.v1") return ref;
-      if (semanticPlacementFingerprint(ref) !== semanticPlacementFingerprint(currentGeometry)
-        && ref.fillBlockTypeId) {
-        enqueueSemanticMigration(
-          chunk.chunkKey,
-          anchor,
-          ref.fillBlockTypeId,
-          currentGeometry,
-          ref.objectInstanceId,
-        );
+      if (anchor && placementGeometryHandler && shouldAdaptSemanticObjectToParcelGrid(ref)) {
+        const currentGeometry = placementGeometryHandler(anchor, { currentFootprint: ref.footprint });
+        if (currentGeometry?.kind === "parcel-grid-prism.v1") adapted = { ...ref,
+          footprint: currentGeometry.footprint, occupiedCells: currentGeometry.occupiedCells, mergeKey: currentGeometry.mergeKey };
       }
-      return {
-        ...ref,
-        footprint: currentGeometry.footprint,
-        occupiedCells: currentGeometry.occupiedCells,
-        mergeKey: currentGeometry.mergeKey,
-      };
-    });
-    const persistedCells = new Set(persistedSemanticRefs.flatMap((ref) => ref.occupiedCells.map(
-      (position) => `${position.x}:${position.y}:${position.z}`,
-    )));
+      persistedSemanticRefs.push(adapted);
+      for (const position of adapted.occupiedCells) persistedCells.add(`${position.x}:${position.y}:${position.z}`);
+    }
     const transientSemanticRefs: SemanticChunkObjectRef[] = [];
     if (placementGeometryHandler) {
       for (let index = 0; index < chunk.cells.length; index += 1) {
+        if ((index & 63) === 0) await renderBudget.checkpoint();
         const cellValue = safeInteger(chunk.cells[index], 0, { min: 0, max: Number.MAX_SAFE_INTEGER });
         if (cellValue <= 0) continue;
         const paletteEntry = chunk.paletteByCellValue.get(cellValue) ?? null;
@@ -3171,7 +1991,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
         if (persistedCells.has(`${position.x}:${position.y}:${position.z}`)) continue;
         const semantic = placementGeometryHandler(position);
         if (!semantic || semantic.kind !== "parcel-grid-prism.v1") continue;
-        enqueueSemanticMigration(chunk.chunkKey, position, paletteEntry.blockTypeId, semantic);
+        await renderBudget.checkpoint();
         transientSemanticRefs.push({
           objectInstanceId: `legacy-grid:${position.x}:${position.y}:${position.z}`,
           objectTypeId: "parcel_grid_body",
@@ -3192,97 +2012,44 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       ...persistedSemanticRefs.filter(shouldRenderSemanticFootprint),
       ...transientSemanticRefs,
     ];
-    const capsStartedAtMs = nowMs();
-    const caps = trimLod2WallCaps(chunkWithoutSemanticObjectCells(chunk, semanticRefs), lod2RoofsForChunk(chunk),
-      (x,y,z)=>Number(worldRuntime.sampleCell({x,y,z}).cellValue)>0);
-    performanceRecorder?.recordEvent("chunk-mesh", "wall-caps", nowMs()-capsStartedAtMs,
-      {chunkKey:chunk.chunkKey,cells:caps.cappedCellIndices.length,alignedCells:caps.alignedCellIndices.length,
-        triangles:(caps.geometry?.getAttribute('position').count??0)/3});
-    const terrainCut = trimTerrainSurfaceCells(caps.chunk);
-    const meshingChunk = terrainCut.chunk;
-    const appendTerrain = (record: ChunkMeshRecord): ChunkMeshRecord => {
-      const meshes = terrainCut.surfaces.map(({cellValue,geometry}) => {
-        const mesh = new THREE.Mesh(geometry, createMaterial(chunk.paletteByCellValue.get(cellValue) ?? null));
-        mesh.name = `chunk:${chunk.chunkKey}:terrain-cut:${cellValue}`;
-        mesh.userData.chunkKey = chunk.chunkKey;
-        mesh.userData.cellValue = cellValue;
-        mesh.userData.terrainSurface = true;
-        mesh.receiveShadow = true;
-        record.group.add(mesh);
-        return mesh;
-      });
-      return {...record, meshes:[...record.meshes,...meshes],
-        materials:[...record.materials,...meshes.map(mesh=>mesh.material)],
-        geometries:[...record.geometries,...meshes.map(mesh=>mesh.geometry)],
-        triangleCount:record.triangleCount+meshes.reduce((sum,mesh)=>sum+mesh.geometry.getAttribute('position').count/3,0)};
+    const revision = chunkMeshRevisionToken(chunk);
+    if (!chunkMeshWorkerClient) chunkMeshWorkerClient = createChunkMeshWorkerClient();
+    const workerRequest = {
+      chunkKey: chunk.chunkKey, chunkX: chunk.chunkX, chunkY: chunk.chunkY, chunkZ: chunk.chunkZ,
+      chunkSize: chunk.chunkSize, cellSize: chunk.cellSize, cells: Int32Array.from(chunk.cells),
+      boundaries: createChunkBoundaryMasks(chunk),
+      compilation: {
+        snapshot: { kind: chunk.kind, projectId: chunk.projectId, universeId: chunk.universeId, worldId: chunk.worldId,
+          chunkKey: chunk.chunkKey, chunkX: chunk.chunkX, chunkY: chunk.chunkY, chunkZ: chunk.chunkZ,
+          chunkSize: chunk.chunkSize, cellSize: chunk.cellSize, palette: chunk.palette, stats: chunk.stats,
+          source: chunk.source, snapshotId: chunk.snapshotId, chunkRevision: chunk.chunkRevision,
+          chunkVersion: chunk.chunkVersion, loadedAt: chunk.loadedAt,
+          raw: { metadata: chunk.raw.metadata } as RuntimeChunkContent['raw'] },
+        refs: semanticRefs.map(ref => ref.objectTypeId === 'building_roof'
+          ? { ...ref, metadata: { ...ref.metadata, roofCalculation: roofCalculationForScene(ref.objectInstanceId, ref.metadata.roofCalculation, chunk.chunkRevision) } }
+          : ref),
+        roofs: lod2RoofsForChunk(chunk), revision, preferLocal: optimisticChunkMeshKeys.has(chunk.chunkKey),
+      },
     };
-    if (!chunkMeshWorkerClient) {
-      const record = createChunkMeshRecord(meshingChunk, (worldX, worldY, worldZ) => {
-        const sample = worldRuntime.sampleCell({ x: worldX, y: worldY, z: worldZ });
-        return sample.chunkLoaded && isNonAirOccluder(sample.cellValue);
-      });
-      return appendTerrain(appendLod2WallCaps(appendSemanticObjectMeshes(record, chunk, semanticRefs), caps));
-    }
-
-    try {
-      const constructionGroups = prepareConstructionMeshGroups(chunk, coalesceSemanticObjectRefs(semanticRefs));
-      const workerRequest = {
-        chunkKey: chunk.chunkKey,
-        chunkX: chunk.chunkX,
-        chunkY: chunk.chunkY,
-        chunkZ: chunk.chunkZ,
-        chunkSize: chunk.chunkSize,
-        cellSize: safeNumber(chunk.cellSize, 1, { min: 0.000001, max: 1_000 }),
-        cells: Int32Array.from(meshingChunk.cells),
-        boundaries: createChunkBoundaryMasks(meshingChunk),
-        constructionGroups: constructionGroups.map(group => group.request),
-      };
-      performanceRecorder?.recordEvent('chunk-mesh', 'prepare-worker-request', nowMs() - prepareStartedAtMs, {
-        chunkKey: chunk.chunkKey, constructionGroups: constructionGroups.length,
-      });
-      const result = await chunkMeshWorkerClient.build(workerRequest);
-      refs.root.dataset.sceneRuntimeLastChunkWorkerBuildMs = result.buildMs.toFixed(2);
-      if (constructionGroups.length && !result.constructionBuffers) throw new Error('Chunk worker did not return construction geometry.');
-      const conversionStartedAtMs = nowMs();
-      const record = createChunkMeshRecordFromWorkerResult(meshingChunk, result);
-      performanceRecorder?.recordEvent(
-        "chunk-mesh",
-        "worker-result-convert",
-        nowMs() - conversionStartedAtMs,
-        {
-          chunkKey: chunk.chunkKey,
-          workerBuildMs: result.buildMs,
-          roundTripMs: result.roundTripMs,
-          workerQueueMs: result.workerQueueMs,
-          mainDeliveryDelayMs: result.mainDeliveryDelayMs,
-          bufferCount: result.buffers.length,
-          quadCount: result.quadCount,
-        },
-      );
-      const appendStartedAtMs = nowMs();
-      const completed = appendTerrain(appendLod2WallCaps(appendSemanticObjectMeshes(record, chunk, semanticRefs, {
-        groups: constructionGroups, buffers: result.constructionBuffers ?? [],
-      }), caps));
-      performanceRecorder?.recordEvent('chunk-mesh', 'semantic-result-append', nowMs() - appendStartedAtMs, {
-        chunkKey: chunk.chunkKey, constructionGroups: constructionGroups.length,
-        constructionWorkerBuildMs: result.constructionBuildMs ?? 0,
-      });
-      return completed;
-    } catch (error) {
-      if (destroyed) throw error;
-      refs.root.dataset.sceneRuntimeChunkMeshingThread = "main-thread-fallback";
-      logWarn(logger, "Chunk mesh worker build failed; using synchronous fallback.", {
-        chunkKey: chunk.chunkKey,
-        error: normalizeUnknownError(error),
-      });
-      chunkMeshWorkerClient?.destroy();
-      chunkMeshWorkerClient = null;
-      const record = createChunkMeshRecord(meshingChunk, (worldX, worldY, worldZ) => {
-        const sample = worldRuntime.sampleCell({ x: worldX, y: worldY, z: worldZ });
-        return sample.chunkLoaded && isNonAirOccluder(sample.cellValue);
-      });
-      return appendTerrain(appendLod2WallCaps(appendSemanticObjectMeshes(record, chunk, semanticRefs), caps));
-    }
+    performanceRecorder?.recordEvent('chunk-mesh', 'prepare-worker-request', nowMs() - prepareStartedAtMs, { chunkKey: chunk.chunkKey });
+    const result = await chunkMeshWorkerClient.build(workerRequest);
+    if (!result.artifact) throw new Error('Geometry compiler returned no render artifact.');
+    refs.root.dataset.sceneRuntimeChunkMeshingThread = 'worker-complete';
+    refs.root.dataset.sceneRuntimeLastChunkWorkerBuildMs = result.buildMs.toFixed(2);
+    refs.root.dataset.sceneRuntimeArtifactCache = JSON.stringify(result.cache ?? {});
+    const decodeStartedAt = nowMs();
+    const artifact = decodeRenderArtifact(result.artifact);
+    performanceRecorder?.recordEvent('chunk-mesh', 'decode', nowMs() - decodeStartedAt, { chunkKey: chunk.chunkKey });
+    performanceRecorder?.recordEvent('chunk-mesh', 'compiler', result.buildMs, {
+      chunkKey: chunk.chunkKey, ...artifact.timings, roundTripMs: result.roundTripMs,
+      mainDeliveryDelayMs: result.mainDeliveryDelayMs, bytes: result.artifact.byteLength,
+    });
+    const record = await restoreRenderArtifact(artifact, renderBudget, chunk.cellSize,
+      () => !destroyed && generation === chunkMeshBuildGeneration && worldRuntime.getRegistry().getChunk(chunk.chunkKey) === chunk,
+      (duration, name) => { if (duration >= 2) performanceRecorder?.recordEvent('chunk-mesh', 'restore-mesh', duration, { chunkKey: chunk.chunkKey, name }); });
+    record.group.userData.renderBytes = result.artifact.byteLength;
+    await renderBudget.admitInstall(result.artifact.byteLength);
+    return record;
   }
 
   function installChunkMeshRecord(chunk: RuntimeChunkContent, record: ChunkMeshRecord): void {
@@ -3312,6 +2079,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       disposeObject3D(existing.group);
       chunkMeshes.delete(chunk.chunkKey);
     }
+    worldPresentation.invalidate();
     chunksRoot.add(record.group);
     chunkMeshes.set(chunk.chunkKey, record);
     removeOptimisticBlockOverlaysForChunk(chunk.chunkKey);
@@ -3351,6 +2119,12 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       return;
     }
 
+    if (pendingChunkMeshKeys.length >= renderBudget.budgets.maxPendingBuilds) {
+      if (!highPriority) { deferredChunkMeshKeys.add(chunkKey); return; }
+      const postponed = pendingChunkMeshKeys.pop();
+      if (postponed) { pendingChunkMeshKeySet.delete(postponed); deferredChunkMeshKeys.add(postponed); }
+    }
+    deferredChunkMeshKeys.delete(chunkKey);
     pendingChunkMeshKeySet.add(chunkKey);
     if (highPriority) pendingChunkMeshKeys.unshift(chunkKey);
     else pendingChunkMeshKeys.push(chunkKey);
@@ -3530,7 +2304,14 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       // current view. Re-entering a cached area must only toggle visibility,
       // not rebuild thousands of instances again.
       if (!wanted) {
-        if (existing) existing.group.visible = false;
+        if (existing) setChunkQueryVisibility(existing, false);
+        processedCount += 1;
+        continue;
+      }
+
+      // Memory eviction owns cold render data. A registry progress packet must
+      // not immediately reconstruct every offscreen tile that was just evicted.
+      if (!existing && !optimisticChunkMeshKeys.has(key) && !worldPresentation.shouldPrepare(key)) {
         processedCount += 1;
         continue;
       }
@@ -3538,7 +2319,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       const existingRevision = existing?.group.userData.chunkRevision;
       const nextRevision = chunkMeshRevisionToken(chunk);
       if (existing && existingRevision === nextRevision) {
-        existing.group.visible = visible;
+        setChunkQueryVisibility(existing, visible);
         processedCount += 1;
         continue;
       }
@@ -3548,8 +2329,15 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       let builtRecord: ChunkMeshRecord | null = null;
       try {
         builtRecord = await buildChunkMeshRecord(chunk);
+        meshBuildFailures.delete(key);
       } catch (error) {
         if (!destroyed) {
+          const attempts = (meshBuildFailures.get(key) ?? 0) + 1;
+          meshBuildFailures.set(key, attempts);
+          refs.root.dataset.sceneRuntimeFailedMeshBuilds = String(meshBuildFailures.size);
+          if (attempts < 3) window.setTimeout(() => {
+            if (!destroyed && wantedChunkMeshKeys.has(key)) { enqueueChunkMeshKey(key, true); scheduleChunkMeshProcessing(); }
+          }, attempts * 1000);
           logWarn(logger, "Chunk mesh build failed.", {
             chunkKey: key,
             error: normalizeUnknownError(error),
@@ -3649,6 +2437,11 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
   }
 
   function scheduleChunkMeshProcessing(): void {
+    for (const key of deferredChunkMeshKeys) {
+      if (pendingChunkMeshKeys.length >= renderBudget.budgets.maxPendingBuilds) break;
+      deferredChunkMeshKeys.delete(key);
+      if (wantedChunkMeshKeys.has(key)) enqueueChunkMeshKey(key);
+    }
     if (
       destroyed
       || pendingChunkMeshKeys.length === 0
@@ -3666,7 +2459,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       chunkMeshIdleCallbackId = idleWindow.requestIdleCallback((deadline) => {
         chunkMeshIdleCallbackId = null;
         void processChunkMeshQueue(deadline).finally(() => {
-          if (pendingChunkMeshKeys.length > 0) scheduleChunkMeshProcessing();
+          if (pendingChunkMeshKeys.length > 0 || deferredChunkMeshKeys.size > 0) scheduleChunkMeshProcessing();
         });
       }, { timeout: CHUNK_MESH_IDLE_TIMEOUT_MS });
       return;
@@ -3678,7 +2471,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
         didTimeout: true,
         timeRemaining: () => 0,
       }).finally(() => {
-        if (pendingChunkMeshKeys.length > 0) scheduleChunkMeshProcessing();
+        if (pendingChunkMeshKeys.length > 0 || deferredChunkMeshKeys.size > 0) scheduleChunkMeshProcessing();
       });
     }, chunkMeshWorkerClient ? 0 : 16);
   }
@@ -3728,31 +2521,40 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
     }, BLOCK_EDIT_MESH_QUIET_MS);
   }
 
-  function syncGeodataOverlays(reason: string): void {
+  async function syncGeodataOverlays(reason: string): Promise<void> {
     if (destroyed || !geodataOverlayScene) return;
+    if (geodataOverlaySyncRunning) { geodataOverlaySyncAgain = true; return; }
+    geodataOverlaySyncRunning = true;
+    geodataOverlaySyncAgain = false;
+    const overlay = geodataOverlayScene;
     const syncStartedAtMs = nowMs();
-    const stats = geodataOverlayScene.syncFromRegistry(
-      worldRuntime.getRegistry(),
-      reason,
-    );
-    performanceRecorder?.recordEvent(
-      "geodata-overlay",
-      "sync",
-      nowMs() - syncStartedAtMs,
-      {
+    try {
+      const stats = await overlay.syncFromRegistryAsync(
+        worldRuntime.getRegistry(),
         reason,
-        overlayCount: stats.overlayCount,
-        surfaceCellCount: stats.surfaceCellCount,
-        renderedSegmentCount: stats.renderedSegmentCount,
-      },
-    );
-    refs.root.dataset.sceneRuntimeGeodataOverlayCount = String(stats.overlayCount);
-    refs.root.dataset.sceneRuntimeGeodataOverlayTileCount = String(stats.tileCount);
-    refs.root.dataset.sceneRuntimeGeodataOverlaySegmentCount = String(
-      stats.renderedSegmentCount,
-    );
-    refs.root.dataset.sceneRuntimeGeodataOverlayStatus =
-      geodataOverlayScene.getSnapshot().status;
+        renderBudget,
+      );
+      if (destroyed || geodataOverlayScene !== overlay) return;
+      performanceRecorder?.recordEvent(
+        "geodata-overlay",
+        "sync",
+        nowMs() - syncStartedAtMs,
+        {
+          reason,
+          cooperative: true,
+          overlayCount: stats.overlayCount,
+          surfaceCellCount: stats.surfaceCellCount,
+          renderedSegmentCount: stats.renderedSegmentCount,
+        },
+      );
+      refs.root.dataset.sceneRuntimeGeodataOverlayCount = String(stats.overlayCount);
+      refs.root.dataset.sceneRuntimeGeodataOverlayTileCount = String(stats.tileCount);
+      refs.root.dataset.sceneRuntimeGeodataOverlaySegmentCount = String(stats.renderedSegmentCount);
+      refs.root.dataset.sceneRuntimeGeodataOverlayStatus = overlay.getSnapshot().status;
+    } finally {
+      geodataOverlaySyncRunning = false;
+      if (geodataOverlaySyncAgain && !destroyed) scheduleGeodataOverlaySync(geodataOverlaySyncReason);
+    }
   }
 
   function scheduleGeodataOverlaySync(reason: string): void {
@@ -3763,18 +2565,40 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
     }
     geodataOverlaySyncTimerId = window.setTimeout(() => {
       geodataOverlaySyncTimerId = null;
-      syncGeodataOverlays(geodataOverlaySyncReason);
+      void syncGeodataOverlays(geodataOverlaySyncReason);
     }, 50);
   }
 
   function renderChunksFromRegistry(reason: string): void {
-    const scanStartedAtMs = nowMs();
+    if (/progress/.test(reason)) {
+      registryRenderReason = reason;
+      if (registryRenderTimer === null) registryRenderTimer = window.setTimeout(() => {
+        registryRenderTimer = null;
+        if (!destroyed) flushChunksFromRegistry(registryRenderReason);
+      }, 50);
+      return;
+    }
+    if (registryRenderTimer !== null) { clearTimeout(registryRenderTimer); registryRenderTimer = null; }
+    flushChunksFromRegistry(reason);
+  }
+
+  function setChunkQueryVisibility(record: ChunkMeshRecord, visible: boolean): void {
+    if (record.group.visible === visible) return;
+    record.group.visible = visible;
     sceneMeshRevision++;
+  }
+
+  function flushChunksFromRegistry(reason: string): void {
+    const registry = worldRuntime.getRegistry();
+    const visibleKeys = registry.getVisibleChunkKeys();
+    const revision = registry.getContentRevision();
+    if (/progress/.test(reason) && revision === lastRegistryRenderRevision
+      && visibleKeys === lastRegistryVisibleKeys && warmedChunkMeshKeys.size === lastRegistryWarmCount) return;
+    lastRegistryRenderRevision = revision; lastRegistryVisibleKeys = visibleKeys; lastRegistryWarmCount = warmedChunkMeshKeys.size;
+    const scanStartedAtMs = nowMs();
     try {
       terrainShadowCastersDirty = true;
-      const registry = worldRuntime.getRegistry();
       scheduleGeodataOverlaySync(reason);
-      const visibleKeys = registry.getVisibleChunkKeys();
       const keys = visibleKeys.length > 0 ? visibleKeys : registry.getChunkKeys();
       const readChunk = chunkRevisionScanReader(key => registry.getChunk(key));
       const visible = new Set(keys);
@@ -3783,6 +2607,8 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       }
       const wanted = new Set([...keys, ...warmedChunkMeshKeys]);
       const highPriority = /dirty|command|realtime|place|remove/i.test(reason);
+      const changedKeys = renderDependencies.changed(registry, wanted, /full-refresh|initialize-local|roof.*optimistic/.test(reason));
+      worldPresentation.contentChanged(changedKeys);
       wantedChunkMeshKeys = wanted;
       visibleChunkMeshKeys = visible;
       lastChunkMeshQueueReason = reason;
@@ -3790,16 +2616,18 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       for (const existingKey of chunkMeshes.keys()) {
         const record = chunkMeshes.get(existingKey);
         if (wanted.has(existingKey)) {
-          if (record) record.group.visible = visible.has(existingKey);
+          if (record) setChunkQueryVisibility(record, visible.has(existingKey));
           continue;
         }
-        if (record) record.group.visible = false;
+        if (record) setChunkQueryVisibility(record, false);
         // A registry eviction is the only reason to dispose a cached mesh.
         // Merely leaving the visible ring keeps it ready for backtracking.
         if (!registry.hasChunk(existingKey)) enqueueChunkMeshKey(existingKey, true);
       }
 
       for (const key of wanted) {
+        if (!chunkMeshes.has(key) && !optimisticChunkMeshKeys.has(key) && !worldPresentation.shouldPrepare(key)) continue;
+        if (!changedKeys.has(key) && chunkMeshes.has(key)) continue;
         const chunk = readChunk(key);
         if (!chunk) continue;
 
@@ -3807,7 +2635,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
         const existingRevision = existing?.group.userData.chunkRevision;
         const nextRevision = chunkMeshRevisionToken(chunk, readChunk);
         if (existing && existingRevision === nextRevision) {
-          existing.group.visible = visible.has(key);
+          setChunkQueryVisibility(existing, visible.has(key));
           continue;
         }
         const ownsRoof = semanticObjectRefs(chunk).some(ref => ref.objectTypeId === 'building_roof' && ref.primaryChunkKey === key);
@@ -4811,6 +3639,15 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
   }
 
   function updateCameraFromInput(deltaMs: number): SceneCameraFrameTelemetry {
+    mobileScanPreview?.update();
+    if (mobileWalk?.update()) {
+      inputController?.getInputState().resetDeltas();
+      return {
+        lookDeltaX: 0, lookDeltaY: 0, lookDeltaMagnitude: 0, pointerLocked: false,
+        movementActive: false, sprinting: false, inputReadMs: 0, physicsSimulationMs: 0,
+        physicsStoreMs: 0, cameraFinalizeMs: 0, cameraStoreMs: 0, physicsSubSteps: 0,
+      };
+    }
     if (!camera || !inputController) {
       return {
         lookDeltaX: 0,
@@ -4889,7 +3726,8 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
           deltaSeconds: seconds,
           movementIntent: movementIntent.physics,
           lookAngles: { yaw: lookYaw, pitch: lookPitch, roll: 0 },
-          query: worldRuntime.getBlockCollisionQuery(),
+          query: scene?.userData.cadCollision?.(worldRuntime.getBlockCollisionQuery())
+            ?? worldRuntime.getBlockCollisionQuery(),
         });
         physicsSimulationMs = nowMs() - physicsSimulationStartedAtMs;
         physicsSubSteps = physicsFrame.subStepCount;
@@ -5260,10 +4098,10 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       batchSize: 12,
       shouldContinue: continueLoading,
       onBatchLoaded: (progress) => {
-        if (!continueLoading()) return;
+        if (!continueLoading() || progress.loadedChunkKeys.length === 0) return;
         for (const key of progress.loadedChunkKeys) visibleKeys.add(key);
-        registry.setVisibleChunkKeys(
-          [...visibleKeys],
+        registry.addVisibleChunkKeys(
+          progress.loadedChunkKeys,
           "scene-runtime.terrain-surface-progress",
         );
         renderChunksFromRegistry("scene-runtime.terrain-surface-progress");
@@ -5276,7 +4114,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       const key = chunkKeyFromCoordinatesLocal(coordinate);
       if (registry.hasChunk(key)) visibleKeys.add(key);
     }
-    registry.setVisibleChunkKeys(
+    registry.addVisibleChunkKeys(
       [...visibleKeys],
       "scene-runtime.terrain-surface-complete",
     );
@@ -5593,6 +4431,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       const loaderSnapshot = worldRuntime.getLoader().getSnapshot();
       const currentChunkLoadNeedsRetry =
         chunkKey === lastCameraChunkKey
+        && initialStreamingOwner !== chunkKey
         && !queuedCameraChunk
         && nowMs() >= visibilityRetryAtMs
         && (
@@ -5652,8 +4491,8 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
           priorityDirection,
           batchSize: 12,
           shouldContinue: () => !destroyed && lastCameraChunkKey === targetChunkKey,
-          onBatchLoaded: async () => {
-            if (!destroyed && lastCameraChunkKey === targetChunkKey) {
+          onBatchLoaded: async (progress) => {
+            if (!destroyed && lastCameraChunkKey === targetChunkKey && progress.loadedChunkKeys.length > 0) {
               await loadTerrainSurfaceLayers(targetCenter, stageRadius, targetChunkKey, priorityDirection);
               renderChunksFromRegistry("scene-runtime.camera-chunk-progressive-batch");
               await yieldForChunkMeshBacklog(() => !destroyed && lastCameraChunkKey === targetChunkKey);
@@ -5746,7 +4585,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
             ),
           )
         : firstPersonTargetMaxDistance;
-      const { constructionMeshes, constructionAddresses } = indexedSceneMeshes();
+      const { constructionMeshes, constructionAddresses, queryConstruction } = indexedSceneMeshes();
       let hit = raycastFromOriginDirection({
         origin: {
           x: planningRay?.origin.x ?? camera.position.x,
@@ -5777,7 +4616,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       if (constructionMeshes.length) {
         const origin = planningRay?.origin.clone() ?? camera.position.clone();
         const raycaster = new THREE.Raycaster(origin, forward, 0, targetMaxDistance);
-        const intersection = raycaster.intersectObjects(constructionMeshes, false)[0];
+        const intersection = raycaster.intersectObjects(queryConstruction(raycaster.ray, targetMaxDistance), false)[0];
         const cell = intersection ? constructionCellForIntersection(intersection) : null;
         if (intersection && cell && (!hit.hit || intersection.distance < (hit.distance ?? Infinity))) {
           const address = createChunkCellAddress({ worldX: cell.x, worldY: cell.y, worldZ: cell.z, chunkSize });
@@ -6167,6 +5006,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
     const previousFrameAt = lastFrameAtMs ?? timestampMs;
     const frameMs = Math.max(0, timestampMs - previousFrameAt);
     lastFrameAtMs = timestampMs;
+    renderBudget.observeFrame(frameMs, chunkMeshBuildInFlight || pendingChunkMeshKeys.length > 0);
 
     try {
       const frameCpuStartedAtMs = callbackStartedAtMs;
@@ -6203,6 +5043,11 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       const avatarsHudMs = nowMs() - phaseStartedAtMs;
 
       phaseStartedAtMs = nowMs();
+      if (chunksRoot) worldPresentation.update(timestampMs, camera, renderer.domElement.height, chunksRoot, chunkMeshes,
+        visibleChunkMeshKeys, key => {
+          const record = chunkMeshes.get(key);
+          if (record) { disposeObject3D(record.group); chunkMeshes.delete(key); sceneMeshRevision++; }
+        }, optimisticChunkMeshKeys, key => { enqueueChunkMeshKey(key, true); scheduleChunkMeshProcessing(); });
       performanceRecorder?.beginGpuFrame(timestampMs);
       try { renderGeographicScene(renderer, scene, camera); }
       finally { performanceRecorder?.endGpuFrame(); }
@@ -6211,6 +5056,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       phaseStartedAtMs = nowMs();
       frameCount += 1;
       updateFrameDiagnostics(timestampMs, frameMs);
+      if (frameCount % 60 === 0) refs.root.dataset.sceneRuntimeRenderBudget = JSON.stringify({ ...renderBudget.snapshot(), ...worldPresentation.snapshot() });
       renderStoreFrame(frameMs);
 
       if (timestampMs - lastChunkStreamPollAtMs >= CHUNK_STREAM_POLL_INTERVAL_MS) {
@@ -6336,6 +5182,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
   }
 
   function renderOnce(reason?: string): void {
+    worldPresentation.invalidate();
     // The running loop already has a frame scheduled. A second synchronous
     // render inside streaming/input callbacks delays that frame and its input.
     if (running || destroyed || !renderer || !scene || !camera) {
@@ -7656,6 +6503,21 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
         ...(logger ? { logger: logger.child?.("geodata-overlays") ?? logger } : {}),
       });
       optimisticOverlayRoot = new THREE.Group();
+      if(document.documentElement.dataset.clientSource==='mobile')mobileScanPreview=createMobileScanPreview(chunksRoot,()=>geodataOverlayScene?.getGroup().userData);
+      mobileWalk = createMobileWalk({
+        camera: () => camera ? {
+          getSnapshot: () => ({position: {x:camera.position.x,y:camera.position.y,z:camera.position.z},
+            angles:{yaw:camera.rotation.y,pitch:camera.rotation.x,roll:camera.rotation.z}}),
+          setPosition: p => {camera.position.set(p.x,p.y,p.z);},
+          setAngles: a => {lookYaw=a.yaw;lookPitch=a.pitch;camera.rotation.set(a.pitch,a.yaw,a.roll,'YXZ');camera.updateMatrixWorld(true);},
+        } : null,
+        surface: () => geodataOverlayScene?.getGroup().userData,
+        spawn: bootstrap.camera.spawn,
+        synchronize: () => syncCameraToStore('mobile-walk',false),
+        publication: () => requestFullRefresh('mobile-scan.publication'),
+        preview: value => mobileScanPreview?.apply(value),
+        signal: options.signal,
+      });
       optimisticOverlayRoot.name = "vectoplan-editor-optimistic-blocks";
       scene.add(optimisticOverlayRoot);
       realtimeIndicator = document.createElement("div");
@@ -7825,13 +6687,15 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       navigationCompass = createNavigationCompass(
         refs.viewportOverlay ?? refs.canvasHost,
       );
+      const mapParams = new URLSearchParams(window.location.search);
+      const projectFrame = projectMapFrame(mapParams);
       terrainOsmOverlay = createTerrainOsmOverlay({
         host: refs.viewportOverlay ?? refs.canvasHost,
+        scene,
         getFrame: () => geodataOverlayScene?.getGroup().userData.earthGrid ?? null,
+        projectFrame,
         getCamera: () => camera,
         getMeshes: () => indexedSceneMeshes().terrainMeshes,
-        tileUrl: refs.root.dataset.osmTileUrl,
-        provider: terrainMapProviderFromUnknown(refs.root.dataset.terrainMapProvider),
         rendererUrl: refs.root.dataset.terrainMapRendererUrl,
         projectId: bootstrap.runtime.chunk.projectId,
       });
@@ -7950,6 +6814,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
           }
         : initialCameraCenter;
       const initialCenterKey = chunkKeyFromCoordinatesLocal(initialCenter);
+      initialStreamingOwner = initialCenterKey;
       const initialVisibleRadius = configuredVisibleRadius();
       const initialWarmupRadius = Math.min(INITIAL_COMPLETE_SCENE_RADIUS, initialVisibleRadius);
       const initialWarmupMaxChunks = streamingCoordinateBudget(initialWarmupRadius, isEarthTerrainWorld());
@@ -7980,6 +6845,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
             onBatchLoaded: async (progress) => {
               if (!shouldContinue()) return;
               refs.root.dataset.initialStreamingProgress = `${Math.min(progress.batchIndex + 1, progress.batchCount)}/${progress.batchCount}`;
+              if (progress.loadedChunkKeys.length === 0) return;
               // Finish this packet's buildings before requesting more ground.
               // Otherwise roof anchors were queued behind the whole horizon.
               await loadTerrainSurfaceLayers(initialCenter, initialStageRadius, initialCenterKey,
@@ -8087,7 +6953,7 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
           centerChunkKey: initialCenterKey,
         });
         setDomLiveMessage(refs, "Editor ist bereit. Optionale Umgebungsdaten sind derzeit nur teilweise verfügbar.");
-      });
+      }).finally(() => { if (initialStreamingOwner === initialCenterKey) initialStreamingOwner = null; });
 
       logInfo(logger, "Scene runtime initialized.", {
         id,
@@ -8179,12 +7045,6 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
         window.clearTimeout(blockShadowRefreshTimerId);
         blockShadowRefreshTimerId = null;
       }
-      if (semanticMigrationTimerId !== null) {
-        window.clearTimeout(semanticMigrationTimerId);
-        semanticMigrationTimerId = null;
-      }
-      pendingSemanticMigrations.clear();
-      settledSemanticMigrationKeys.clear();
       pendingOptimisticBlockEdits.clear();
       blockReconcileChunkKeys.clear();
 
@@ -8220,6 +7080,10 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       navigationCompass = null;
       planningCamera?.destroy();
       planningCamera = null;
+      mobileWalk?.dispose();
+      mobileScanPreview?.dispose();
+      mobileScanPreview = null;
+      mobileWalk = null;
     } catch {
       // Ignore realtime/environment teardown failures.
     }
@@ -8337,6 +7201,8 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
       return scene;
     },
 
+    getQueryScene(): SceneQuery { return queryScene; },
+
     getCamera(): THREE.PerspectiveCamera | null {
       return camera;
     },
@@ -8396,11 +7262,8 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
     },
 
     refreshPlacementGeometry(reason = "scene-runtime.placement-geometry-refresh"): void {
-      // Geometry queued under an older parcel selection must never be written
-      // after the user changes the selected lots or moves the 3 m guide.
-      pendingSemanticMigrations.clear();
-      settledSemanticMigrationKeys.clear();
-      refs.root.dataset.sceneRuntimePendingSemanticMigrations = "0";
+      // Compatibility geometry is a disposable projection. Rendering never
+      // migrates persisted objects or issues placement commands.
       lastChunkMeshQueueReason = reason;
       for (const key of worldRuntime.getSource().getLoadedChunkKeys()) enqueueChunkMeshKey(key, true);
       scheduleChunkMeshProcessing();

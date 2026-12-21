@@ -1,4 +1,5 @@
 // services/vectoplan-editor/src/frontend/dom/dom_refs.ts
+import { loadingCopy } from "../ui/loading_copy";
 import { createDomId } from "@utils/ids";
 import { normalizeUnknownError, previewValue } from "@utils/safe";
 import { nowIsoString } from "@utils/time";
@@ -1230,15 +1231,15 @@ export function getEditorCrosshair(refs: EditorDomRefs): HTMLElement | null {
 
 export function setDomBootMessage(refs: EditorDomRefs, message: string): void {
   const normalized = safeString(message, "");
-  setText(refs.loadingText, normalized);
-  setText(refs.liveRegion, normalized);
+  setText(refs.loadingText, loadingCopy(normalized));
+  setText(refs.liveRegion, loadingCopy(normalized));
   setDatasetValue(refs.root, "bootMessage", normalized);
   setDatasetValue(refs.root, "bootMessageAt", now());
 }
 
 export function setDomLiveMessage(refs: EditorDomRefs, message: string | null): void {
   const normalized = message ?? "";
-  setText(refs.liveRegion, normalized);
+  setText(refs.liveRegion, refs.loadingOverlay && !refs.loadingOverlay.hidden ? loadingCopy(normalized) : normalized);
   setDatasetValue(refs.root, "liveMessage", normalized);
   setDatasetValue(refs.root, "liveMessageAt", normalized.length > 0 ? now() : null);
 }

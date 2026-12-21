@@ -766,11 +766,8 @@ def _collect_manifest_assets(
                     )
                 )
 
-        dynamic_imports = entry.get("dynamicImports")
-        if isinstance(dynamic_imports, list):
-            for imported_key in dynamic_imports:
-                if isinstance(imported_key, str):
-                    visit(imported_key, is_entry=False, is_import=True)
+        # Dynamic imports belong to their feature lifecycle. Vite loads their
+        # JavaScript and CSS when the feature is actually requested.
 
     visit(entry_key, is_entry=True, is_import=False)
 

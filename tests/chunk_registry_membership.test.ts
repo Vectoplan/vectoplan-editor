@@ -2,9 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChunkRegistry } from '../src/frontend/runtime/world/chunk_registry';
 import { createRuntimeChunkContent } from '../src/frontend/runtime/world/chunk_content';
+import { createDefaultEditorBootstrap } from '../src/frontend/bootstrap/default_bootstrap';
+import { createInitialEditorState, withLoadedChunk, withLoadedChunks } from '../src/frontend/state/editor_state';
 
 const chunk = (x: number) => createRuntimeChunkContent({ chunkSize:16, cells:[], palette:[], stats:{},
   chunkX:x, chunkY:0, chunkZ:0, chunkKey:`${x}:0:0` } as any);
+
+test('batch summaries preserve sequential results, duplicate ordering and dirty/failed cleanup', () => {
+  const initial = createInitialEditorState({ bootstrap: createDefaultEditorBootstrap(), bootId: 'streaming-batch', buildMode: 'test', buildVersion: 'test' });
+  const state = { ...initial, world: { ...initial.world, dirtyChunkKeys: ['1:0:0', '9:0:0'], failedChunkKeys: ['2:0:0', '8:0:0'] } };
+  const chunks = [chunk(1), chunk(2), chunk(1)];
+  const sequential = chunks.reduce((current, value) => withLoadedChunk(current, value), state);
+  assert.deepEqual(withLoadedChunks(state, chunks), sequential);
+  assert.equal(withLoadedChunks(state, []), state);
+  assert.deepEqual(state.world.dirtyChunkKeys, ['1:0:0', '9:0:0']);
+});
 
 test('camera reads and content revisions reuse immutable sorted membership', () => {
   const registry = createChunkRegistry({ maxChunks:8 });
