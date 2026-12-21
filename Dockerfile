@@ -264,6 +264,7 @@ COPY --from=frontend-builder /opt/vectoplan/services/vectoplan-editor/static/edi
 
 RUN set -eux; \
     if [ -f "./entrypoint.sh" ]; then \
+        sed -i 's/\r$//' ./entrypoint.sh; \
         chmod +x ./entrypoint.sh; \
     fi; \
     find "${APP_HOME}" -type d -name "__pycache__" -prune -exec rm -rf {} + || true; \
