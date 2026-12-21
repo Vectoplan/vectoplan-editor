@@ -1,10 +1,12 @@
 import * as THREE from 'three';
-import { earthGridWorldPointToLonLat, type HorizontalEarthGridFrame } from '@utils/earth_grid_coordinates';
+import { earthGridLonLatToWorld, earthGridWorldPointToLonLat, type HorizontalEarthGridFrame } from '@utils/earth_grid_coordinates';
 import { terrainMapProviderChain, terrainMapTileUrl, type TerrainMapProvider } from './terrain_map_provider';
 import { createTerrainMapBridge, loadTerrainRaster, type TerrainMapState } from './terrain_map_bridge';
 
 export interface TerrainOsmOverlayOptions {
   readonly host: HTMLElement;
+  readonly scene?: THREE.Scene;
+  readonly projectFrame?: HorizontalEarthGridFrame | null;
   readonly getFrame: () => HorizontalEarthGridFrame | null;
   readonly getCamera: () => THREE.PerspectiveCamera | null;
   readonly getMeshes: () => readonly THREE.Mesh[];
@@ -20,6 +22,23 @@ export interface TerrainOsmOverlay { update(): void; destroy(): void; }
 export const TERRAIN_OSM_ZOOM = 19;
 const MAX_TEXTURES = 192;
 const MAX_CONCURRENT_REQUESTS = 4;
+
+function usableOrigin(lon: number, lat: number): boolean {
+  return Math.abs(lon) <= 180 && Math.abs(lat) < 85.05112878 && (Math.abs(lon) >= .01 || Math.abs(lat) >= .01);
+}
+
+// Metres at the project origin, matching CAD's WGS84 local east/north scale.
+// This is a view transform only. It never writes a guessed survey frame.
+export function projectMapFrame(params: URLSearchParams): HorizontalEarthGridFrame | null {
+  if (!params.get('lon')?.trim() || !params.get('lat')?.trim()) return null;
+  const lon = Number(params.get('lon')), lat = Number(params.get('lat'));
+  if (!usableOrigin(lon, lat)) return null;
+  const phi = lat * Math.PI / 180, e2 = 6.69437999014e-3;
+  const d = Math.sqrt(1 - e2 * Math.sin(phi) ** 2), circumference = 2 * Math.PI * 6378137;
+  const worldHeightCells = .5 * circumference * (1 - e2) / d ** 3;
+  return { worldWidthCells: circumference * Math.cos(phi) / d, worldHeightCells,
+    centralMeridianDegrees: lon, storageOrigin: { x: 0, z: lat * worldHeightCells / 180 } };
+}
 
 export function osmTilePoint(longitude: number, latitude: number, zoom: number): readonly [number, number] {
   const lat = Math.max(-85.05112878, Math.min(85.05112878, latitude)) * Math.PI / 180;
@@ -78,6 +97,7 @@ interface MapTile {
   retryAt?: number;
   lastUsed: number;
   providerId?: string;
+  ground?: THREE.Mesh;
 }
 
 export function terrainMapTileMaterial(texture: THREE.Texture, offset: THREE.Vector2): THREE.MeshStandardMaterial {
@@ -85,7 +105,9 @@ export function terrainMapTileMaterial(texture: THREE.Texture, offset: THREE.Vec
   // gentle slopes even when the underlying terrain geometry was correct.
   const material = new THREE.MeshStandardMaterial({
     map: texture, roughness: 1, metalness: 0, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    // A slope-dependent offset covers low CAD roads at oblique angles.
+    // The overlay shares the surface, so one depth unit is sufficient.
+    polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -1,
   });
   material.onBeforeCompile = shader => {
     shader.uniforms.terrainTileOffset = { value: offset };
@@ -157,7 +179,10 @@ export function createTerrainOsmOverlay(options: TerrainOsmOverlayOptions): Terr
     lastSourceMeshes = null;
     for (const record of sources.values()) detachSource(record);
     sources.clear();
-    for (const tile of tiles.values()) { tile.texture?.dispose(); tile.material?.dispose(); }
+    for (const tile of tiles.values()) {
+      tile.ground?.removeFromParent(); tile.ground?.geometry.dispose();
+      tile.texture?.dispose(); tile.material?.dispose();
+    }
     tiles.clear(); desiredTiles.clear();
     generation++;
   }
@@ -226,11 +251,50 @@ export function createTerrainOsmOverlay(options: TerrainOsmOverlayOptions): Terr
     return true;
   }
 
-  function updateVisibleTiles(camera: THREE.PerspectiveCamera): void {
+  // No DGM has been installed yet. Use a small moving window of XYZ tiles
+  // on the top of the editor's ground cell, outside picking and collision.
+  const tileCount = 2 ** TERRAIN_OSM_ZOOM;
+  function corner(x: number, y: number, frame: HorizontalEarthGridFrame) {
+    return earthGridLonLatToWorld(x / tileCount * 360 - 180,
+      Math.atan(Math.sinh(Math.PI * (1 - 2 * y / tileCount))) * 180 / Math.PI, frame)!;
+  }
+
+  function showGround(key: string, tile: MapTile, frame: HorizontalEarthGridFrame): void {
+    if (!options.scene || sources.size || !tile.material || !desiredTiles.has(key) || tile.ground) return;
+    const [west, north] = corner(tile.x, tile.y, frame);
+    const [east, south] = corner(tile.x + 1, tile.y + 1, frame);
+    const plane = new THREE.PlaneGeometry(east - west, north - south).rotateX(-Math.PI / 2);
+    // Plane u,v increase towards east and south for this rotation.
+    const uv = plane.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + tile.x - origin[0], uv.getY(i) + tile.y - origin[1]);
+    const mesh = tile.ground = new THREE.Mesh(plane, tile.material);
+    mesh.position.set((west + east) / 2, 1, (north + south) / 2);
+    mesh.userData.terrainOsmOverlay = true;
+    mesh.renderOrder = 3; mesh.receiveShadow = true; mesh.raycast = () => undefined;
+    options.scene.add(mesh);
+  }
+
+  function updateVisibleTiles(camera: THREE.PerspectiveCamera, frame: HorizontalEarthGridFrame): void {
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const candidates = new Map<string, number>();
     const center = new THREE.Vector3();
+    if (!sources.size && options.scene) {
+      const dir = camera.getWorldDirection(new THREE.Vector3());
+      const target = center.copy(camera.position);
+      if (dir.y < -.25) target.addScaledVector(dir, Math.max(0, (1 - target.y) / dir.y));
+      const [cx, cy] = osmWorldTilePoint(target.x, target.z, frame);
+      for (let y = Math.floor(cy) - 2; y <= Math.floor(cy) + 2; y++) {
+        for (let x = Math.floor(cx) - 2; x <= Math.floor(cx) + 2; x++) {
+          if (x < 0 || y < 0 || x >= tileCount || y >= tileCount) continue;
+          const [west, north] = corner(x, y, frame), [east, south] = corner(x + 1, y + 1, frame);
+          if (!frustum.intersectsBox(new THREE.Box3(new THREE.Vector3(west, 1, south), new THREE.Vector3(east, 1, north)))) continue;
+          const key = x + '/' + y;
+          candidates.set(key, (x + .5 - cx) ** 2 + (y + .5 - cy) ** 2);
+          if (!tiles.has(key)) tiles.set(key, { x, y, lastUsed: 0 });
+        }
+      }
+    }
     for (const record of sources.values()) {
       if (!visible(record.source) || !frustum.intersectsBox(record.bounds)) continue;
       const distance = record.bounds.getCenter(center).distanceToSquared(camera.position);
@@ -238,7 +302,17 @@ export function createTerrainOsmOverlay(options: TerrainOsmOverlayOptions): Terr
     }
     desiredTiles = new Set([...candidates].sort((a, b) => a[1] - b[1]).slice(0, MAX_TEXTURES).map(([key]) => key));
     const now = performance.now();
-    for (const key of desiredTiles) tiles.get(key)!.lastUsed = now;
+    for (const [key, tile] of tiles) {
+      if (tile.ground && (sources.size || !desiredTiles.has(key))) {
+        tile.ground.removeFromParent(); tile.ground.geometry.dispose(); tile.ground = undefined;
+      }
+      if (!sources.size && !desiredTiles.has(key) && !tile.texture && !tile.loading) tiles.delete(key);
+    }
+    for (const key of desiredTiles) {
+      const tile = tiles.get(key)!;
+      tile.lastUsed = now;
+      showGround(key, tile, frame);
+    }
     const cached = [...tiles].filter(([, tile]) => tile.texture);
     const unused = cached.filter(([key]) => !desiredTiles.has(key)).sort((a, b) => a[1].lastUsed - b[1].lastUsed);
     for (let i = 0; i < cached.length - MAX_TEXTURES && i < unused.length; i++) {
@@ -257,7 +331,9 @@ export function createTerrainOsmOverlay(options: TerrainOsmOverlayOptions): Terr
     attribution.dataset.loadedTiles = String([...desiredTiles].filter(key => tiles.get(key)?.texture).length);
     attribution.dataset.requestedTiles = String(desiredTiles.size);
     attribution.dataset.tileZoom = String(TERRAIN_OSM_ZOOM);
-    attribution.dataset.overlayMeshes = String([...sources.values()].reduce((sum, record) => sum + record.overlays.size, 0));
+    attribution.dataset.overlayMeshes = String(sources.size
+      ? [...sources.values()].reduce((sum, record) => sum + record.overlays.size, 0)
+      : [...desiredTiles].filter(key => tiles.get(key)?.ground).length);
     attribution.dataset.state = !desiredTiles.size ? 'empty'
       : [...desiredTiles].some(key => !tiles.get(key)?.texture) ? activeRequests ? 'loading' : 'partial'
       : 'ready';
@@ -288,6 +364,7 @@ export function createTerrainOsmOverlay(options: TerrainOsmOverlayOptions): Terr
       tile.texture = texture; tile.providerId = providerId;
       tile.material = terrainMapTileMaterial(texture, new THREE.Vector2(tile.x - origin[0], tile.y - origin[1]));
       for (const record of sources.values()) if (record.tileKeys.includes(key)) attachTile(record, key);
+      if (activeFrame) showGround(key, tile, activeFrame);
     } catch {
       if (!destroyed && generation === current) tile.retryAt = performance.now() + 30000;
     } finally {
@@ -305,13 +382,19 @@ export function createTerrainOsmOverlay(options: TerrainOsmOverlayOptions): Terr
     }
   }
 
+  let activeFrame: HorizontalEarthGridFrame | null = null;
   function update(): void {
     if (destroyed) return;
-    const frame = options.getFrame(), camera = options.getCamera();
-    if (!frame || !camera) { attribution.dataset.state = 'waiting-for-reference'; return; }
+    const grid = options.getFrame(), camera = options.getCamera();
+    const frame = activeFrame = grid && usableOrigin(...earthGridWorldPointToLonLat(0, 0, grid))
+      ? grid : options.projectFrame ?? null;
+    if (!frame || !camera) {
+      if (frameKey) { clear(); frameKey = ''; updateStatus(); }
+      attribution.dataset.state = 'waiting-for-reference'; return;
+    }
     const changed = syncSources(frame);
     if (changed || performance.now() - lastVisibilityUpdate >= 250) {
-      lastVisibilityUpdate = performance.now(); updateVisibleTiles(camera); pump(); updateStatus();
+      lastVisibilityUpdate = performance.now(); updateVisibleTiles(camera, frame); pump(); updateStatus();
     }
   }
 
@@ -319,12 +402,13 @@ export function createTerrainOsmOverlay(options: TerrainOsmOverlayOptions): Terr
     if (destroyed) return;
     // Provider/theme changes replace the complete texture generation; late
     // results may never repaint the old design over the new one.
-    clear(); lastVisibilityUpdate = -Infinity;
+    if (attribution.dataset.designId) clear();
+    lastVisibilityUpdate = -Infinity;
     attribution.dataset.designId = state.designId;
     attribution.dataset.provider = state.provider;
     showAttribution(state.provider);
     update();
-  }, { projectId: options.projectId }) : null;
+  }, { fallbackToOsm:false, projectId: new URLSearchParams(location.search).get("app_project_public_id") || options.projectId }) : null;
   update();
   return { update, destroy() { destroyed = true; bridge?.destroy(); clear(); attribution.remove(); } };
 }

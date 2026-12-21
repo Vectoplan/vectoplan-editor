@@ -851,3 +851,42 @@ test("roof settings target consumes primary click before a new polygon point", a
 
   assert.deepEqual(calls, ["settings"]);
 });
+
+import {stairLayout,stairGeometry} from "../src/frontend/world_edit/systems/stair/flight";
+import {DEFAULT_STAIR_TOOL_PARAMETERS} from "../src/frontend/world_edit/systems/stair/quick_settings";
+
+test("stair flights preserve stride and compile as one mesh per object",()=>{
+  const zone=[[0,0],[7,0],[7,7],[0,7]] as const;
+  for(const stairType of ["straight","quarter_turn","half_turn","u_shaped","spiral"] as const){
+    const params={...DEFAULT_STAIR_TOOL_PARAMETERS,stairType};
+    const layout=stairLayout(zone,params);
+    assert.equal(layout.slabs.length,15);
+    assert.equal(2*layout.rise+layout.going,.63);
+    const geo=stairGeometry(zone,2,params);
+    geo.computeBoundingBox();
+    assert.equal(geo.attributes.position.count,540);
+    assert.equal(geo.boundingBox!.min.y,2);
+    assert.equal(geo.boundingBox!.max.y,5-layout.rise);
+    geo.dispose();
+  }
+  assert.throws(()=>stairLayout([[0,0],[1,0],[1,1],[0,1]],DEFAULT_STAIR_TOOL_PARAMETERS));
+});
+
+import {roadPlaceholders} from "../src/frontend/world_edit/systems/tentacle/placeholders";
+import {createPathBrushDraft,resolvePathBrushHeightConflicts} from "../src/frontend/world_edit/systems/shared/path_brush_geometry";
+
+test("road placeholders retain the gap as a cuboid without overwriting terrain",()=>{
+  const draft=createPathBrushDraft([{x:0,y:8,z:0},{x:12,y:8,z:0}],{kind:"road",width:4})!;
+  assert.ok(draft);
+  for(const resolution of ["fill","bridge"] as const){
+    const conflicts=resolvePathBrushHeightConflicts(draft,()=>3,{gradeLimitPct:12,elevatedResolution:resolution});
+    const commands=roadPlaceholders(draft,conflicts,"route1","concrete");
+    assert.ok(commands.length);
+    assert.equal(commands[0]?.metadata?.voxelOccupancy,"none");
+    assert.equal(commands[0]?.metadata?.resolution,resolution);
+    assert.equal(commands[0]?.footprint.height,5);
+    assert.equal(commands[0]?.footprint.baseY,3);
+  }
+  assert.ok(resolvePathBrushHeightConflicts(draft,x=>x<6?8:7,{gradeLimitPct:12}).length);
+  assert.equal(resolvePathBrushHeightConflicts(draft,()=>undefined,{gradeLimitPct:12}).length,0);
+});

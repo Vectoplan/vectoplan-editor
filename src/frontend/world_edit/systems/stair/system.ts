@@ -23,7 +23,7 @@ export function createStairSystem(hooks: StairSystemHooks): WorldEditSystem {
     aliases: ["stairs", "treppe", "treppen", "staircase"],
     ui: {
       title: "Treppenwerkzeug",
-      hint: "Treppenöffnung Punkt für Punkt zeichnen, schließen und über das Zahnrad Laufart, Breite, Antritt und Austritt festlegen.",
+      hint: "Treppenöffnung Punkt für Punkt zeichnen, schließen und über das Zahnrad Typ, Höhe und Schrittmaß festlegen. Bestehende Treppe anklicken zum Bearbeiten.",
       activationMessage: "Treppenbereich zeichnen. ESC oder Enter schließt die Fläche; das Zahnrad öffnet die Laufparameter.",
       maxDistance: 120,
       inventoryToolId: "stair",
@@ -58,7 +58,7 @@ export function createStairSystem(hooks: StairSystemHooks): WorldEditSystem {
         hooks.reset();
         return true;
       }
-      if (hooks.isComplete() && hooks.openSettingsUnderCrosshair()) return true;
+      if (hooks.openSettingsUnderCrosshair()) return true;
       const target = hooks.resolveTarget(intent);
       if (!target) {
         hooks.setStatus("Keine horizontale Treppenebene unter dem Fadenkreuz.", "warning");

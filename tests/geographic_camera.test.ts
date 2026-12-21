@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { GeographicPerspectiveCamera, cameraHorizontalSign, cameraRelativeMovement, renderGeographicScene } from '../src/frontend/render/geographic_camera';
 import { planningKeyboardPanOffset, planningScreenPlanePanOffset } from '../src/frontend/camera/planning_camera_controller';
 import { headingFromYaw, bearingTo } from '../src/frontend/scene/navigation_compass';
+import { StaticWorldGroup } from '../src/frontend/render/static_world_group';
 
 function northUpCamera() {
   const camera = new GeographicPerspectiveCamera(45, 1, .1, 1000);
@@ -74,4 +75,31 @@ test('compass bearings use the same north/east axes as EarthGrid and OSM', () =>
   assert.equal(headingFromYaw(Math.PI), 0);
   assert.equal(bearingTo(origin, { x: 0, y: 0, z: 1 }), 0);
   assert.equal(bearingTo(origin, { x: 1, y: 0, z: 0 }), 90);
+});
+
+test('immutable chunk transforms reuse both coordinate bases and invalidate explicit changes', () => {
+  const scene = new THREE.Scene(), group = new StaticWorldGroup(), camera = northUpCamera();
+  const material = new THREE.MeshBasicMaterial(), geometry = new THREE.BoxGeometry();
+  for (let index = 0; index < 1000; index++) {
+    const mesh = new THREE.Mesh(geometry, material); mesh.position.set(index, 0, 1); mesh.updateMatrix(); mesh.matrixAutoUpdate = false; group.add(mesh);
+  }
+  scene.add(group); scene.updateMatrixWorld(true);
+  const renderer = { render() {} } as any;
+  renderGeographicScene(renderer, scene, camera);
+  let multiplications = 0;
+  const multiply = THREE.Matrix4.prototype.multiplyMatrices;
+  THREE.Matrix4.prototype.multiplyMatrices = function(a, b) { multiplications++; return multiply.call(this, a, b); };
+  try {
+    for (let frame = 0; frame < 3; frame++) renderGeographicScene(renderer, scene, camera);
+    assert.ok(multiplications < 100, `static world repeated ${multiplications} matrix multiplications`);
+  } finally { THREE.Matrix4.prototype.multiplyMatrices = multiply; }
+  const mesh = group.children[100];
+  assert.equal(mesh.matrixWorld.elements[12], 100, 'queries receive logical coordinates after every pass');
+  mesh.position.x = 77; mesh.updateMatrix();
+  renderGeographicScene(renderer, scene, camera);
+  assert.equal(mesh.matrixWorld.elements[12], 77);
+  group.position.x = 5;
+  renderGeographicScene(renderer, scene, camera);
+  assert.equal(mesh.matrixWorld.elements[12], 82, 'a moved parent invalidates the cached basis');
+  geometry.dispose(); material.dispose();
 });

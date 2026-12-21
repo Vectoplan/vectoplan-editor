@@ -1,3 +1,5 @@
+import { createPlanningAreaCache } from './systems/line_brush/planning_area_cache';
+import { setExactPresentationRequired, type SceneQuery } from '../scene/query_scene';
 import * as THREE from "three";
 import { confirmedBuildingGeneration } from "./systems/line_brush/generation_receipt";
 import {
@@ -35,6 +37,7 @@ import { planningObjectReferences, planningBuildingIdentityAtRay } from "./syste
 import { scaleSceneEditAction, sceneEditActionTexture, reachableBuildingActionPosition } from "./systems/shared/scene_edit_actions";
 import { updateRoofEditActions, type RoofEditAction } from "./systems/roof/edit_actions";
 import { createLineBrushBuildingEditVisuals } from "./systems/line_brush/building_edit_visuals";
+import {stairLayout,stairGeometry} from "./systems/stair/flight";
 import { createStairSystem } from "./systems/stair/system";
 import { createPaintSystem } from "./systems/paint/system";
 import { createSculptSystem } from "./systems/sculpt/system";
@@ -43,13 +46,14 @@ import { createParcelGridSystem } from "./systems/parcel_grid/system";
 import { createRulerSystem } from "./systems/ruler/system";
 import { createCopyPasteSystem } from "./systems/copy_paste/system";
 import { createCutPasteSystem } from "./systems/cut_paste/system";
+import { roadPlaceholders } from "./systems/tentacle/placeholders";
 import { createTentacleSystem } from "./systems/tentacle/system";
 import { createRoofSystem } from "./systems/roof/system";
 import { createStoreySystem } from "./systems/storey/system";
 import { createStoreyDragHandle } from "./systems/storey/drag";
 import { createStoreySceneHandles, type StoreySceneSnapshot, type StoreyScenePoint } from "./systems/storey/scene_handles";
 import { projectStoreyEdge, storeyDragHeightAtPoint } from "./systems/storey/scene_projection";
-import { createStoreyHeightProfile, normalizeStoreyHeightProfile, migrateLegacyLineBrushHeightProfile, storeyScopeBoundaries,
+import { createStoreyHeightProfile, normalizeStoreyHeightProfile, storeyScopeBoundaries,
   resizeStoreyHeightProfile, moveStoreyBoundary, setStoreyTopHeight, rebaseStoreyProfileTops, type BuildingStoreyHeightProfile } from "./systems/storey/height_profile";
 import {
   contourBuildingFromLod2, contourBuildingFromMetadata, createContourBuildingDraft,
@@ -1225,6 +1229,8 @@ export function createWorldEditController(
   let roomType = "wohnen";
   let roomLabel = "Raum";
   let roomHeight = 3;
+  let stairOwner: {id:string; family:string; anchor:ChunkApiWorldPosition}|null=null;
+  let priorStairParameters: StairToolParameters|null=null;
   let stairParameters: StairToolParameters = { ...DEFAULT_STAIR_TOOL_PARAMETERS };
   let stairQuickSettings: StairQuickSettingsHandle | null = null;
   let editingRoomInstanceId: string | null = null;
@@ -1248,7 +1254,7 @@ export function createWorldEditController(
   let planningContourMoveStart: ContourBuildingMetadata | null = null;
   let planningContourEditStart: PolygonAreaPoint[] | null = null;
   const hiddenLod2BuildingGeometries = new Map<THREE.Mesh, { original: THREE.BufferGeometry; filtered: THREE.BufferGeometry }>();
-  let lod2PlanningRefsCache: { key: string; refs: ExistingRoomRef[] } | null = null;
+  const planningAreaCache = createPlanningAreaCache(() => { planningBuildingVisualRefreshAt = 0; });
   let contourRoofSpecsCache: { key: string; specs: readonly PlanningRoofBuildSpec[] } | null = null;
   let planningStoreySpecsCache: { key: string; specs: readonly PlanningStoreyBuildSpec[] } | null = null;
   let planningBuildingSceneRefreshPending: string | null = null;
@@ -1502,12 +1508,16 @@ export function createWorldEditController(
     return false;
   }
 
+  function sceneQuery(): SceneQuery | null {
+    return options.sceneRuntime.getQueryScene?.() ?? options.sceneRuntime.getScene();
+  }
+
   function visibleRulerSurfaceTarget(maximumDistance = 60): ChunkApiWorldPosition | null {
     const scene = options.sceneRuntime.getScene();
     const camera = options.sceneRuntime.getCamera();
     if (!scene || !camera) return null;
     const targets: THREE.Mesh[] = [];
-    scene.traverse((object) => {
+    sceneQuery()?.traverse((object) => {
       if (object instanceof THREE.Mesh && object.visible && isRulerSolidMesh(object)) targets.push(object);
     });
     if (targets.length === 0) return null;
@@ -1603,7 +1613,7 @@ export function createWorldEditController(
       ? resolvePathBrushHeightConflicts(
           draft,
           (x, z) => surface.get(`${Math.floor(x)}:${Math.floor(z)}`),
-          { threshold: 3, elevatedResolution: planningRoadConflictChoice },
+          { threshold: 3, gradeLimitPct:12, elevatedResolution: planningRoadConflictChoice },
         )
       : [];
     options.root.dataset.planningRoadConflictCount = String(planningRoadConflicts.length);
@@ -1697,13 +1707,16 @@ export function createWorldEditController(
         const color = conflict.resolution === "tunnel"
           ? 0x7c3aed
           : conflict.resolution === "bridge" ? 0xf97316 : 0xeab308;
-        const placeholder = pathBrushAreaMesh(
-          conflict.placeholder,
-          previewY + 0.035,
-          color,
-          0.42,
-          `vectoplan_world_edit_road_conflict:${conflict.id}`,
-        );
+        const segment=planningDraft.segments.find(s=>s.index===conflict.segmentIndex);
+        if(!segment)continue;
+        const {start,end}=segment;
+        const depth=Math.max(.1,conflict.maximumDelta);
+        const placeholder=new THREE.Mesh(
+          new THREE.BoxGeometry(Math.hypot(end.x-start.x,end.z-start.z),depth,planningDraft.width),
+          new THREE.MeshBasicMaterial({color,transparent:true,opacity:.48,depthWrite:false}));
+        placeholder.rotation.y=-Math.atan2(end.z-start.z,end.x-start.x);
+        placeholder.position.set((start.x+end.x)/2,previewY+(conflict.resolution==="tunnel"?1:-1)*depth/2,(start.z+end.z)/2);
+        placeholder.name="vectoplan_world_edit_road_conflict:"+conflict.id;
         if (placeholder) {
           placeholder.userData = {
             planningRoadConflict: true,
@@ -1860,7 +1873,7 @@ export function createWorldEditController(
   function finishTentaclePath(): void {
     stopTentacleDrawing();
     if (tentaclePoints.length < 2) {
-      setStatus("Für einen fertigen Tentacle-Pfad werden mindestens zwei Punkte benötigt.", "warning");
+      setStatus("Für einen Straßenverlauf werden mindestens zwei Punkte benötigt.", "warning");
       return;
     }
     tentacleFinished = true;
@@ -1909,8 +1922,8 @@ export function createWorldEditController(
     busy = true;
     if (executeButton) executeButton.disabled = true;
     setStatus(isPlanningWorkspace()
-      ? "Straßenkorridor wird über dieselbe Tentacle-/Chunk-Pipeline gespeichert …"
-      : "Tentacle-Pfad wird transaktional angewendet …", "busy");
+      ? "Straßenkorridor wird gespeichert …"
+      : "Straßenverlauf wird angewendet …", "busy");
     try {
       const payload: ChunkApiWorldEditCommandPayload = {
         type: "WorldEdit",
@@ -1953,10 +1966,38 @@ export function createWorldEditController(
         return;
       }
       const commandResult = requireCommandResultFromUnknown(result, "WorldEdit Tentacle Stra\u00dfe");
-      if (commandResult.changed) await options.sceneRuntime.reloadDirtyChunks("world-edit-tentacle");
+      // WorldEdit and object batches are distinct Chunk transactions. Only
+      // place supports for a committed road, never for a clear or a no-op.
+      if (commandResult.changed) {
+        try {
+          if (planningRoadDraft && placement.runtimeBlockTypeId && effectiveOperation !== "clear") {
+            const sessionId = payload.sessionId!;
+            const commands = roadPlaceholders(planningRoadDraft, conflicts, sessionId, placement.runtimeBlockTypeId);
+            if (commands.length) {
+              if (commands.length > 512) throw Error("Mehr als 512 Platzhalter in einem Korridor.");
+              const batch: ChunkApiObjectBatchCommandPayload = {
+                type: "ObjectBatch", commandId: sessionId + "_supports", sessionId, userId: "editor_user",
+                position: commands[0]!.position, commands,
+              };
+              const saved = await options.worldRuntime.getSource().sendCommand(batch, {
+                reason: "world-edit:road:placeholders", reloadDirtyChunks: false,
+              });
+              if (isChunkApiFailedResult(saved)) throw Error(commandErrorMessage(saved));
+            }
+          }
+        } catch (error) {
+          setStatus("Straße gespeichert. Platzhalter fehlen. " + commandErrorMessage(error), "warning");
+          return;
+        } finally {
+          await options.sceneRuntime.reloadDirtyChunks("world-edit-tentacle");
+        }
+      } else {
+        setStatus("Keine Änderung am Straßenverlauf.", "ready");
+        return;
+      }
       setStatus(planningRoadDraft
         ? `Straßenkorridor mit ${path.length} Mittellinien-Zellen gespeichert; ${conflicts.length} Höhenkonflikte bleiben als Planungsplatzhalter erhalten.`
-        : `Tentacle-Pfad mit ${path.length} Mittellinien-Zellen angewendet.`, "ready");
+        : `Straßenverlauf mit ${path.length} Mittellinien-Zellen angewendet.`, "ready");
     } catch (error) {
       options.logger?.warn?.("WorldEdit tentacle command failed.", { error: normalizeUnknownError(error) });
       setStatus(commandErrorMessage(error), "error");
@@ -1975,11 +2016,30 @@ export function createWorldEditController(
     return activeTool === "room" || activeTool === "stair" || activeTool === "roof" ? activeTool : null;
   }
 
+  let snapBuilding=false;
+  const controlHeld=(e:KeyboardEvent)=>{snapBuilding=e.ctrlKey};
+  const resetSnap=()=>{snapBuilding=false};
+  window.addEventListener("keydown",controlHeld,true);
+  window.addEventListener("keyup",controlHeld,true);
+  window.addEventListener("blur",resetSnap);
+
   function snappedPolygonAreaPoint(
     tool: PolygonAreaTool,
     point: Readonly<{ x: number; y: number; z: number }>,
   ): PolygonAreaPoint {
     const runtime = polygonAreaRuntime(tool);
+    if(snapBuilding && tool==="room" && isBuildingLineBrush()){
+      const index=runtime.editingIndex??runtime.points.length;
+      const anchor=runtime.points[index===0?1:index-1];
+      if(anchor){
+        const dx=point.x-anchor.x,dz=point.z-anchor.z;
+        const theta=Math.round(Math.atan2(dz,dx)*4/Math.PI)*Math.PI/4;
+        const c=Math.cos(theta),s=Math.sin(theta),distance=dx*c+dz*s;
+        return {x:anchor.x+Math.round(distance*c*1000)/1000,y:anchor.y,z:anchor.z+Math.round(distance*s*1000)/1000};
+      }
+    }
+    const hit=(globalThis as any).VPDraft?.worldSnap?.(point.x,point.z);
+    if(hit)return {x:hit[0]/1000,y:runtime.points[0]?.y??point.y,z:hit[1]/1000};
     return {
       x: tool === "room" && planningContourBuilding ? Math.round(point.x * 100) / 100 : Math.round(point.x),
       y: runtime.points[0]?.y ?? (tool === "room" && isBuildingLineBrush() ? point.y : Math.round(point.y)),
@@ -2027,9 +2087,12 @@ export function createWorldEditController(
       for (const [object, geometry] of hiddenLod2BuildingGeometries) {
         if (object.geometry === geometry.filtered) object.geometry = geometry.original;
         geometry.filtered.dispose();
+        setExactPresentationRequired(object, "building-filter", false);
       }
       hiddenLod2BuildingGeometries.clear();
-      for (const [object, visible] of hiddenPlanningBuildingObjects) object.visible = visible;
+      for (const [object, visible] of hiddenPlanningBuildingObjects) {
+        object.visible = visible; setExactPresentationRequired(object, "building-hide", false);
+      }
       hiddenPlanningBuildingObjects.clear();
       planningBuildingPreviewSequence += 1;
       if (planningBuildingRoofPreviewTimer) {
@@ -2408,6 +2471,14 @@ export function createWorldEditController(
         group.add(settings);
       }
     }
+    if(tool==="stair" && runtime.closed){
+      try{
+        const flight=stairGeometry(runtime.points.map(p=>[p.x,p.z]),runtime.points[0]!.y,stairParameters);
+        const preview=new THREE.Mesh(flight,new THREE.MeshStandardMaterial({color:0x418ee5,transparent:true,opacity:.76}));
+        preview.name="stair-preview";
+        group.add(preview);
+      }catch{ /* The outline remains editable until the flight fits. */ }
+    }
     if (tool === "roof" && runtime.closed && runtime.calculation) {
       const rendered = createRoofCalculationMeshes(runtime.calculation, { preview: true });
       rendered.meshes.forEach((mesh) => group.add(mesh));
@@ -2622,17 +2693,34 @@ export function createWorldEditController(
   function openStairQuickSettingsUnderCrosshair(): boolean {
     const runtime = polygonAreaRuntime("stair");
     const camera = options.sceneRuntime.getCamera();
-    if (!camera || !runtime.settingsTarget || !runtime.closed || !stairQuickSettings) return false;
+    if (!camera || !stairQuickSettings || busy) return false;
     const raycaster = new THREE.Raycaster();
     setWorkspacePointerRay(raycaster, camera, 1_200);
-    if (!raycaster.intersectObject(runtime.settingsTarget, false)[0]) return false;
+    if (!runtime.settingsTarget || !runtime.closed || !raycaster.intersectObject(runtime.settingsTarget, false)[0]) {
+      if(runtime.points.length && !runtime.closed || polygonAreaPointUnderCrosshair("stair")!==null)return false;
+      const targets:THREE.Mesh[]=[];
+      sceneQuery()?.traverse(o=>{
+        if(o instanceof THREE.Mesh && o.visible && o.userData.semanticObjectRef?.objectTypeId==="building_stair")targets.push(o);
+      });
+      const ref=raycaster.intersectObjects(targets,false)[0]?.object.userData.semanticObjectRef;
+      const anchor=worldPosition(ref?.anchor??ref?.occupiedCells?.[0]),coords=ref?.footprint?.coordinates?.[0];
+      if(!anchor||!Array.isArray(coords)||!ref?.objectInstanceId)return false;
+      const vertices=coords.map(([x,z]:number[])=>({x:Number(x),z:Number(z),y:Number(ref.footprint.baseY)}));
+      if(vertices.length&&vertices[0]!.x===vertices.at(-1)!.x&&vertices[0]!.z===vertices.at(-1)!.z)vertices.pop();
+      if(!validPolygonArea(vertices))return false;
+      stairOwner={id:ref.objectInstanceId,family:ref.metadata.stairId||ref.objectInstanceId,anchor};
+      stairParameters={...DEFAULT_STAIR_TOOL_PARAMETERS,...ref.metadata.stairParameters};
+      runtime.points=vertices;runtime.closed=true;
+      rebuildPolygonAreaScene("stair");
+    }
+    priorStairParameters={...stairParameters};
     const inputController = options.sceneRuntime.getInputController();
     inputController?.clear("world-edit-stair-settings-open");
     inputController?.disable("world-edit-stair-settings-open");
     stopPolygonAreaInteraction("stair");
     stairQuickSettings.open(stairParameters);
     if (inputController) void inputController.exitPointerLock("world-edit-stair-settings");
-    setStatus("Treppeneinstellungen geöffnet · Laufbreite und Auftritte lassen sich mit dem Mausrad ändern.", "ready");
+    setStatus("Treppentyp und Schrittmaß einstellen. Übernehmen speichert den Lauf.", "ready");
     return true;
   }
 
@@ -2653,7 +2741,7 @@ export function createWorldEditController(
     if (scene) planningBuildingEditVisuals.update(scene, (activeTool === "room" || activeTool === "storey") && isBuildingLineBrush(),
       !focused || (editingPlanningBuildAreaMetadata.virtualLod2 === true && !planningBuildingDraftDirty) ? null : editingPlanningBuildAreaInstanceId,
       activeTool === "room" || activeTool === "storey" ? existingLod2PlanningBuildAreas() : [],
-      options.sceneRuntime.getCamera(), options.root.querySelector("canvas")?.getBoundingClientRect().height ?? options.root.clientHeight);
+      options.sceneRuntime.getCamera(), options.root.querySelector("canvas")?.getBoundingClientRect().height ?? options.root.clientHeight, sceneQuery() ?? undefined);
   }
 
   function hidePlanningBuildingSourceMeshes(): void {
@@ -2665,7 +2753,7 @@ export function createWorldEditController(
       && polygonAreaRuntime("room").editingIndex === null && !planningBuildAreaMoving) return;
     if (activeTool !== "room" && activeTool !== "storey" && !planningBuildingDraftDirty && !planningBuildingSceneRefreshPending) return;
     const generatedIds = new Set(generatedPlanningObjects(editingPlanningBuildAreaMetadata).map(ref => ref.objectInstanceId));
-    options.sceneRuntime.getScene()?.traverse((object) => {
+    sceneQuery()?.traverse((object) => {
       if (planningContourBuilding?.source && object instanceof THREE.Mesh && object.userData.lod2WallCaps
         && !hiddenLod2BuildingGeometries.has(object)) {
         const original = object.geometry;
@@ -2675,6 +2763,7 @@ export function createWorldEditController(
         if (attribute && index >= 0) {
           const filtered = filterLod2BuildingGeometry(original, index);
           object.geometry = filtered;
+          setExactPresentationRequired(object, "building-filter", true);
           hiddenLod2BuildingGeometries.set(object, { original, filtered });
         }
       }
@@ -2682,6 +2771,7 @@ export function createWorldEditController(
       if (asRecord(ref.metadata).generatedFromAreaId !== editingPlanningBuildAreaInstanceId
         && !generatedIds.has(safeString(ref.objectInstanceId, ""))) return;
       if (!hiddenPlanningBuildingObjects.has(object)) hiddenPlanningBuildingObjects.set(object, object.visible);
+      setExactPresentationRequired(object, "building-hide", true);
       object.visible = false;
     });
   }
@@ -3018,6 +3108,7 @@ export function createWorldEditController(
       roofQuickSettings?.close(false);
       if (roofParameters.importedSource) roofParameters = { ...DEFAULT_ROOF_TOOL_PARAMETERS };
     } else {
+      stairOwner=null;priorStairParameters=null;
       stairQuickSettings?.close();
     }
     disposePolygonAreaGroup(tool);
@@ -3444,6 +3535,8 @@ export function createWorldEditController(
     },
     onChange: (snapshot) => {
       if (busy) return;
+      syncPlanType(snapshot.typeId);
+      planPanel?.invalidate();
       planningBuildingDraftDirty = true;
       const programChanged = planningBuildingProgramSelection.typeId !== snapshot.typeId;
       planningBuildingProgramSelection = snapshot.selection;
@@ -3461,6 +3554,7 @@ export function createWorldEditController(
     onTemplateSelect: (snapshot) => {
       planningBuildingProgramSelection = snapshot.selection;
     },
+    onAutomaticPlan:async()=>{if(!busy)await planPanel?.commit(()=>!busy&&activeTool==="room")},
     onGenerate: async (request) => {
       if (busy) return;
       // Inspecting an existing building does not need a new generation. In
@@ -3522,12 +3616,63 @@ export function createWorldEditController(
       );
     },
     onClose: (restoreInput) => {
+      planPanel?.invalidate();
       restoreWorkspaceInput(
         "world-edit-line-brush-settings-close",
         restoreInput && activeTool === "room",
       );
     },
   });
+  // A shared parametric building is written once through CAD. Do not also commit
+  // a voxel copy of the same draft through executePlanningBuildArea().
+  const planner=(globalThis as any).VPPlan;
+  const planHost=options.root.querySelector("[data-editor-line-brush-quick-settings] .editor-line-brush-quick-settings__body");
+  function planSource(){
+    const draft=currentPlanningBuildAreaDraft(),snap=lineBrushQuickSettings?.getSnapshot();
+    if(!draft||!snap)throw Error("Zuerst eine Gebäudelinie zeichnen.");
+    if(editingPlanningBuildAreaInstanceId)throw Error("Für einen gemeinsamen CAD-Entwurf eine neue Linie zeichnen.");
+    // Use the entire swept contour, before presets divide it into individual modules.
+    const fp=draft.footprint as unknown as Readonly<Record<string,unknown>>;
+    const polygons=fp.type==="MultiPolygon"?asArray(fp.coordinates):[fp.coordinates];
+    if(polygons.length!==1||asArray(polygons[0]).length!==1)throw Error("Einen zusammenhängenden Umriss ohne Innenhof wählen.");
+    const ring=asArray(asArray(polygons[0])[0]).map(pt=>asArray(pt).slice(0,2).map(v=>Math.round(Number(v)*1000)));
+    if(JSON.stringify(ring[0])===JSON.stringify(ring.at(-1)))ring.pop();
+    const path=planningContourBuilding?[]:draft.points.map(p=>[Math.round(p.x*1000),Math.round(p.z*1000)]);
+    return {ring,path,depth:planningContourBuilding?0:Math.round(draft.width*1000),rise:Math.round(planningHeightProfile().defaultHeightMeters*1000),count:snap.storeyCount,
+      roofType:snap.roofType,overhang:snap.roofOverhangMillimeters,pitch:snap.roofPitchDegrees,
+      base:0};
+  }
+  const planPanel=planner&&planHost?planner.mount(planHost,{
+    source:planSource,fitGrid:true,scope:location.pathname,url:"/editor/api/cad/automation/plan/variants",
+    accept:async(automatic:unknown,shape:ReturnType<typeof planSource>)=>{
+      if(!planner.saveBuilding)throw Error("Schreibzugriff auf das gemeinsame CAD-Modell erforderlich.");
+      if(busy)throw Error("Bearbeitung läuft.");
+      busy=true;
+      try{
+        await planner.saveBuilding({...shape,automatic});
+        lineBrushQuickSettings?.close();
+        hideLineBrushCommitControls();
+        releaseConfirmedLineBrushDraft();
+        setStatus("","ready");
+      }finally{busy=false}
+    },
+  }):null;
+  if(planPanel){
+    lineBrushQuickSettings.element.addEventListener("vp-brush-open",()=>{
+      planPanel.panel.hidden=!!editingPlanningBuildAreaInstanceId;
+      syncPlanType(lineBrushQuickSettings?.getSnapshot().typeId??"standard");
+      planPanel.invalidate();
+    });
+
+  }
+  let planType="";
+  function syncPlanType(type:string){
+    if(!planPanel||planType===type)return;
+    planType=type;
+    planPanel.reset(null,({"office-commercial":"office","mixed-use":"mixed","houses":"house",
+      "industrial-logistics":"industrial","public-building":"public",hospitality:"hotel"} as Record<string,string>)[type]??"housing");
+  }
+  syncPlanType(lineBrushQuickSettings.getSnapshot().typeId);
   storeyQuickSettings = createStoreyQuickSettings({
     root: options.root,
     onAdd: (scope) => {
@@ -3769,11 +3914,11 @@ export function createWorldEditController(
       rebuildPolygonAreaScene("stair");
       refreshHud();
     },
+    onApply:()=>{void executeStair()},
     onClose: () => {
+      if(priorStairParameters){stairParameters=priorStairParameters;priorStairParameters=null}
       restoreWorkspaceInput("world-edit-stair-settings-close", activeTool === "stair");
-      if (activeTool !== "stair") return;
-      const runtime = polygonAreaRuntime("stair");
-      if (!busy && runtime.closed && validPolygonArea(runtime.points)) void executeStair();
+      if(activeTool==="stair")rebuildPolygonAreaScene("stair");
     },
   });
 
@@ -3935,7 +4080,9 @@ export function createWorldEditController(
   function setStatus(message: string, kind = "info"): void {
     const status = panel.querySelector<HTMLElement>("[data-world-edit-status]");
     if (!status) return;
-    status.textContent = message;
+    const routine=kind==="success"||kind==="ready"&&/(gespeichert|ausgewählt|hinzugefügt|übernommen|angelegt|punkt gesetzt|aus (der )?Creative Library)/i.test(message);
+    status.textContent = routine?"":message;
+    status.hidden=!status.textContent;
     status.dataset.kind = kind;
     publishInventoryState();
   }
@@ -5442,7 +5589,7 @@ export function createWorldEditController(
     const planningRoad = activeTool === "tentacle";
     if (title) title.textContent = planningRoom
       ? "Linien-Brush Gebäude"
-      : planningRoad ? "Tentacle Straße" : ui?.title ?? "WorldEdit";
+      : planningRoad ? "Straßen und Brücken" : ui?.title ?? "WorldEdit";
     if (first) first.textContent = positionLabel(selection.first);
     if (second) second.textContent = positionLabel(selection.second);
     if (material) material.textContent = operation === "clear" ? "Luft / entfernen" : placement.label ?? placement.runtimeBlockTypeId ?? "Hotbar auswählen";
@@ -5467,7 +5614,7 @@ export function createWorldEditController(
     if (hint) hint.textContent = planningRoom
       ? "Gerade Segmente anklicken; ESC/Enter erzeugt einen breiten, editierbaren Gebäude-Korridor. Punkte passen die Kontur an, die Raute verschiebt alles."
       : planningRoad
-        ? `Tentacle-Kernlogik als Straßenkorridor. [A] Auffüllung / [B] Brücke, aktuell: ${planningRoadConflictChoice === "bridge" ? "Brücke" : "Auffüllung"}; Bergdurchstöße werden automatisch als Tunnel markiert.`
+        ? `Straßen und Brücken. [A] Auffüllung / [B] Brücke, aktuell: ${planningRoadConflictChoice === "bridge" ? "Brücke" : "Auffüllung"}; Bergdurchstöße werden automatisch als Tunnel markiert.`
         : ui?.hint ?? "WorldEdit-Werkzeug auswählen.";
     const radiusOutput = panel.querySelector<HTMLOutputElement>("[data-brush-radius-output]");
     const densityOutput = panel.querySelector<HTMLOutputElement>("[data-brush-density-output]");
@@ -6498,7 +6645,7 @@ export function createWorldEditController(
     const scene = options.sceneRuntime.getScene();
     if (!scene) return null;
     let found: ExistingRoomRef | null = null;
-    scene.traverse((object) => {
+    sceneQuery()?.traverse((object) => {
       if (found || object.userData.semanticRoom !== true) return;
       const ref = asRecord(object.userData.semanticObjectRef);
       const metadata = asRecord(ref.metadata);
@@ -6550,7 +6697,7 @@ export function createWorldEditController(
     const savedHeightProfile = normalizeStoreyHeightProfile(stored.heightProfile);
     const contour = contourBuildingFromMetadata(metadata);
     const customHeight = Number(metadata.storeyHeightMeters);
-    const heightProfile = contour?.source ? savedHeightProfile : migrateLegacyLineBrushHeightProfile(savedHeightProfile
+    const heightProfile = contour?.source ? savedHeightProfile : (savedHeightProfile
       ?? createStoreyHeightProfile({baseCount,
         ...(customHeight > 0 && customHeight <= 1000 ? {defaultHeightMeters: customHeight} : {}),
         scopeCounts: Object.fromEntries(Object.entries(adjustments).map(([index, count]) => [`segment:${index}`, Math.max(1, baseCount + count)]))}));
@@ -6562,6 +6709,7 @@ export function createWorldEditController(
     let heights = planningBuildingStoreyProfile.heightProfile
       ?? (planningContourBuilding?.source ? contourBuildingHeightProfile(planningContourBuilding)
         : createStoreyHeightProfile({ baseCount: planningBuildingStoreyProfile.baseCount,
+          defaultHeightMeters: ((globalThis as any).VPPlan?.groundRise || 2645) / 1000,
           scopeCounts: Object.fromEntries(Object.keys(planningBuildingStoreyProfile.segmentAdjustments).map(index =>
             [`segment:${index}`, planningStoreyCountForScope(`segment:${Number(index)}`)])) }));
     if (storeyScopeBoundaries(heights, "all").length - 1 !== planningBuildingStoreyProfile.baseCount)
@@ -6903,7 +7051,7 @@ export function createWorldEditController(
   function loadedPlanningObjectReferences(): Record<string, any>[] {
     const registry = options.worldRuntime.getRegistry();
     const keys = registry.getChunkKeys?.() ?? [];
-    return planningObjectReferences(options.sceneRuntime.getScene(), keys.map(key => registry.getChunk(key)).filter(Boolean));
+    return planningObjectReferences(sceneQuery(), keys.map(key => registry.getChunk(key)).filter(Boolean));
   }
 
   function planningBuildAreaUnderPointer(): ExistingRoomRef | null {
@@ -6911,7 +7059,7 @@ export function createWorldEditController(
     if (!camera) return null;
     const raycaster = new THREE.Raycaster();
     setWorkspacePointerRay(raycaster, camera, 1_200);
-    const identity = planningBuildingIdentityAtRay(options.sceneRuntime.getScene(), raycaster);
+    const identity = planningBuildingIdentityAtRay(sceneQuery(), raycaster);
     if (!identity) return null;
     const parent = loadedPlanningObjectReferences().find(ref => ref.objectTypeId === "planning_build_area"
       && (ref.objectInstanceId === identity.parentId || identity.lod2BuildingId
@@ -6926,7 +7074,7 @@ export function createWorldEditController(
     const scene = options.sceneRuntime.getScene();
     if (!scene) return null;
     let found: ExistingRoomRef | null = null;
-    scene.traverse((object) => {
+    sceneQuery()?.traverse((object) => {
       if (found || object.userData.semanticPlanningBuildArea !== true) return;
       const ref = asRecord(object.userData.semanticObjectRef);
       const metadata = asRecord(ref.metadata);
@@ -6954,45 +7102,8 @@ export function createWorldEditController(
   }
 
   function existingLod2PlanningBuildAreas(): ExistingRoomRef[] {
-    const grouped = new Map<string, Array<Record<string, unknown>>>();
-    const adopted = new Set<string>();
-    for (const ref of loadedPlanningObjectReferences()) {
-      const metadata = asRecord(ref.metadata), source = asRecord(asRecord(metadata.contourBuilding).source);
-      if (ref.objectTypeId === "planning_build_area" && source.buildingId) adopted.add(String(source.buildingId));
-      if (!["building_roof", "building_facade_source"].includes(String(ref.objectTypeId)) || !metadata.lod2BuildingId || metadata.generatedFromAreaId) continue;
-      const id = String(metadata.lod2BuildingId), refs = grouped.get(id) ?? [];
-      refs.push(ref); grouped.set(id, refs);
-    }
-    const key = JSON.stringify([...grouped].map(([id, refs]) => [id, adopted.has(id), ...refs.map(ref => {
-      const metadata = asRecord(ref.metadata);
-      return [ref.objectInstanceId, asRecord(metadata.roofCalculation).input_fingerprint];
-    })]));
-    if (lod2PlanningRefsCache?.key === key) return lod2PlanningRefsCache.refs;
-    const result = [...grouped].flatMap(([buildingId, refs]) => {
-      if (adopted.has(buildingId)) return [];
-      let contour: ContourBuildingMetadata | null;
-      try { contour = contourBuildingFromLod2(refs); }
-      catch (error) { console.warn("LoD2-Gebäude kann nicht für die Bearbeitung vorbereitet werden", buildingId, error); return []; }
-      if (!contour?.source) return [];
-      const draft = createContourBuildingDraft(contour)!;
-      const objectInstanceId = `lod2_building_${buildingId}`;
-      const heightProfile = contourBuildingHeightProfile(contour);
-      const segmentAdjustments = Object.fromEntries(contourBuildingScopes(contour).map(({ index }) => [String(index),
-        storeyScopeBoundaries(heightProfile, `segment:${index}`).length - 1 - contour.source!.originalStoreyCount]));
-      return [{ objectInstanceId,
-        anchor: { x: Math.floor(draft.bounds.minimum.x), y: Math.floor(contour.baseY), z: Math.floor(draft.bounds.minimum.z) },
-        footprint: draft.footprint,
-        metadata: { schemaVersion: "vectoplan-planning-build-area.v1", semanticRole: "planning_build_area",
-          contourBuilding: contour, pathBrush: persistedPathBrush(draft), virtualLod2: true,
-          label: `Bestandsgebäude ${buildingId}`, storeyCount: contour.source.originalStoreyCount,
-          storeyProfile: { baseCount: contour.source.originalStoreyCount, segmentAdjustments, heightProfile },
-          wallBlockTypeId: "lod2_exterior_wall", preserveImportedRoof: true,
-          generatedObjects: contour.source.roofs.map(roof => ({ objectInstanceId: roof.objectInstanceId,
-            anchor: roof.anchor, scope: "all", role: "roof" })),
-        },
-      }];
-    });
-    lod2PlanningRefsCache = { key, refs: result };
+    const result = planningAreaCache.read(loadedPlanningObjectReferences());
+    options.root.dataset.planningAreaCompiler = JSON.stringify(planningAreaCache.snapshot());
     return result;
   }
 
@@ -7000,7 +7111,7 @@ export function createWorldEditController(
     const scene = options.sceneRuntime.getScene();
     if (!scene) return [];
     const found: ExistingRoofRef[] = [];
-    scene.traverseVisible((object) => {
+    sceneQuery()?.traverseVisible((object) => {
       if (object.userData.semanticRoof !== true) return;
       const ref = asRecord(object.userData.semanticObjectRef);
       const footprint = asRecord(ref.footprint);
@@ -7041,6 +7152,7 @@ export function createWorldEditController(
     if (hiddenEditingRoofObjects.length === 0) return;
     hiddenEditingRoofObjects.forEach(({ object, visible }) => {
       object.visible = visible;
+      setExactPresentationRequired(object, "roof-hide", false);
     });
     hiddenEditingRoofObjects = [];
     options.sceneRuntime.renderOnce("world-edit.roof-edit-source-restore");
@@ -7050,11 +7162,12 @@ export function createWorldEditController(
     restoreEditingRoofObjects();
     const scene = options.sceneRuntime.getScene();
     if (!scene || !objectInstanceId) return;
-    scene.traverse((object) => {
+    sceneQuery()?.traverse((object) => {
       if (object.userData.semanticRoof !== true) return;
       const ref = asRecord(object.userData.semanticObjectRef);
       if (safeString(ref.objectInstanceId, "") !== objectInstanceId) return;
       hiddenEditingRoofObjects.push({ object, visible: object.visible });
+      setExactPresentationRequired(object, "roof-hide", true);
       object.visible = false;
     });
     if (hiddenEditingRoofObjects.length > 0) {
@@ -7070,7 +7183,7 @@ export function createWorldEditController(
     if (!scene) return false;
     let matches = false;
     let hidStaleObject = false;
-    scene.traverse((object) => {
+    sceneQuery()?.traverse((object) => {
       if (object.userData.semanticRoof !== true) return;
       const ref = asRecord(object.userData.semanticObjectRef);
       const renderedObjectInstanceId = safeString(
@@ -7088,6 +7201,7 @@ export function createWorldEditController(
       if (!object.visible) return;
       if (!hiddenEditingRoofObjects.some(({ object: hidden }) => hidden === object)) {
         hiddenEditingRoofObjects.push({ object, visible: object.visible });
+      setExactPresentationRequired(object, "roof-hide", true);
       }
       object.visible = false;
       hidStaleObject = true;
@@ -7527,7 +7641,7 @@ export function createWorldEditController(
         storeySceneHandles?.setEnabled(false); storeyDragHandle?.setEnabled(false);
       }
       lineBrushQuickSettings?.close();
-      lod2PlanningRefsCache = null;
+      planningAreaCache.invalidate();
       await options.sceneRuntime.reloadDirtyChunks("world-edit-planning-build-area-remove");
       refreshPlanningBuildingEditVisuals();
       setStatus("Gebäude und sämtliche zugehörigen Bauteile gelöscht.", "ready");
@@ -8441,7 +8555,7 @@ export function createWorldEditController(
     const unpartitioned = new Set<string>();
     const visibleChunkKeys = new Set<string>();
     let parentGenerationPresent = false;
-    scene.traverse((object) => {
+    sceneQuery()?.traverse((object) => {
       // Selected source meshes are intentionally hidden below their chunk
       // group. Test loaded chunk visibility, not those temporary editing flags.
       let chunkKey: string | null = null;
@@ -8766,6 +8880,16 @@ export function createWorldEditController(
     const targetCells = options.sceneRuntime.getTargetCells();
     const blockTypeId = targetCells.sourceCell?.blockTypeId || "system_terrain";
     const stairId = `stair_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const previous=stairOwner, family=previous?.family??stairId;
+    const params={...stairParameters};
+    try{
+      stairLayout(runtime.points.map(p=>[p.x,p.z]),params);
+    }catch(error){
+      const message=error instanceof Error?error.message:"Treppenmaße prüfen.";
+      const note=stairQuickSettings?.element.querySelector("output");
+      if(note){note.dataset.error="true";note.textContent=message}
+      setStatus(message,"warning");return;
+    }
     busy = true;
     if (executeButton) executeButton.disabled = true;
     setStatus("Parametrische Treppe wird angelegt …", "busy");
@@ -8781,7 +8905,7 @@ export function createWorldEditController(
         objectInstanceId: stairId,
         dimensions: {
           x: Math.max(1, Math.min(256, Math.ceil(bounds.size.x))),
-          y: 3,
+          y: Math.ceil(params.heightMm/1000),
           z: Math.max(1, Math.min(256, Math.ceil(bounds.size.z))),
         },
         footprint: {
@@ -8789,7 +8913,7 @@ export function createWorldEditController(
           coordinateSpace: "world-cell-xz",
           coordinates: [polygonAreaClosedCoordinates(runtime.points)],
           baseY: runtime.points[0]!.y,
-          height: 3,
+          height: params.heightMm/1000,
           schemaVersion: "vectoplan-building-stair.v1",
         },
         occupiedCells: [anchor],
@@ -8800,7 +8924,7 @@ export function createWorldEditController(
           variantRef: stairParameters.stairType,
           semanticRole: "stair",
           label: "Treppe",
-          stairParameters: {...stairParameters},
+          voxelOccupancy:"none",stairId:family,stairParameters:params,
           libraryPlacementContext: {
             libraryItemId: "world-edit-stair",
             familyId: "world-edit.stair",
@@ -8813,8 +8937,11 @@ export function createWorldEditController(
               variables: {
                 "semantic.role": "stair",
                 "stair.type": stairParameters.stairType,
+                "stair.construction": stairParameters.construction||"solid",
                 "stair.width_mm": stairParameters.widthMm,
-                "stair.tread_count": stairParameters.treadCount,
+                "stair.tread_count": params.treadCount,
+                "stair.stride_mm": params.strideMm,
+                "stair.height_mm": params.heightMm,
                 "stair.start_side": stairParameters.startSide,
                 "stair.end_side": stairParameters.endSide,
                 "stair.direction": stairParameters.direction,
@@ -8823,16 +8950,26 @@ export function createWorldEditController(
           },
         },
       };
-      const result = await options.worldRuntime.getSource().sendCommand(payload, {
-        reason: "world-edit:stair:create",
+      // ObjectBatch requires a fresh generation ID. Keep the logical stair ID
+      // and only replace the prior generation if both commands succeed.
+      const cmd:ChunkApiObjectBatchCommandPayload|ChunkApiPlaceObjectCommandPayload=previous?{
+        type:"ObjectBatch",commandId:"replace_"+stairId,userId:"editor_user",sessionId:"edit_"+stairId,position:anchor,
+        commands:[{type:"RemoveObject",position:previous.anchor,objectInstanceId:previous.id,userId:"editor_user",sessionId:"edit_"+stairId},payload]
+      }:payload;
+      const result = await options.worldRuntime.getSource().sendCommand(cmd, {
+        reason: previous?"world-edit:stair:update":"world-edit:stair:create",
         reloadDirtyChunks: false,
       });
       if (isChunkApiFailedResult(result)) {
         setStatus(commandErrorMessage(result), "error");
         return;
       }
+      if(stairOwner===previous && activeTool==="stair"){
+        stairOwner={family,id:stairId,anchor};
+        priorStairParameters=null;stairQuickSettings?.close();
+        resetPolygonArea("stair");
+      }
       await options.sceneRuntime.reloadDirtyChunks("world-edit-stair");
-      rebuildPolygonAreaScene("stair");
       setStatus(`Treppe · ${stairParameters.widthMm} mm · ${stairParameters.treadCount} Auftritte gespeichert.`, "ready");
     } catch (error) {
       options.logger?.warn?.("Stair placement failed.", { error: normalizeUnknownError(error) });
@@ -8952,6 +9089,14 @@ export function createWorldEditController(
 
   async function handleWorldEditIntent(intent: EditorInputWorldEditIntent): Promise<boolean> {
     if (busy && intent.action !== "primary-release" && intent.action !== "secondary-release") return true;
+    if(activeTool==="storey"&&intent.action==="primary"&&!selectedStoreyBuildArea){
+      const scene=options.sceneRuntime.getScene(), camera=options.sceneRuntime.getCamera();
+      if(camera&&scene?.userData.editCadBody){
+        const ray=new THREE.Raycaster();
+        setWorkspacePointerRay(ray,camera,1200);
+        if(scene.userData.editCadBody(ray))return true;
+      }
+    }
     return activeSystem()?.handleIntent(intent) ?? false;
   }
 
@@ -9101,7 +9246,7 @@ export function createWorldEditController(
     setStatus(isBuildingLineBrush() && tool === "room"
       ? "Gebäude-Linien-Brush: Gerade Segmente setzen; ESC/Enter erzeugt die editierbare Baufläche."
       : isPlanningWorkspace() && tool === "tentacle"
-        ? "Tentacle-Straßenwerkzeug: Pfad zeichnen; Höhenkonflikte werden als Auffüllung/Brücke oder automatisch als Tunnel markiert."
+        ? "Straße zeichnen. Höhenkonflikte werden als Auffüllung/Brücke oder automatisch als Tunnel markiert."
         : system.ui.activationMessage, "ready");
     refreshHud();
     if (options.sceneRuntime.getWorkspaceMode() === "first-person" && !storeyQuickSettings?.isOpen()) {
@@ -9625,6 +9770,14 @@ export function createWorldEditController(
         finishPolygonArea("stair");
         const runtime = polygonAreaRuntime("stair");
         if (runtime.closed && validPolygonArea(runtime.points)) {
+          if (!stairOwner) {
+            const levels = (globalThis as any).VPPlan?.storeys;
+            const y = (runtime.points[0]!.y - 1) * 1000;
+            const level = levels?.find((f:{elevationMm:number}) => Math.abs(f.elevationMm - y) < 250);
+            const heightMm = level?.heightMm || (globalThis as any).VPPlan?.groundRise || 2645;
+            stairParameters = { ...stairParameters, heightMm };
+          }
+          priorStairParameters={...stairParameters};
           stairQuickSettings?.open(stairParameters);
           const inputController = options.sceneRuntime.getInputController();
           inputController?.clear("world-edit-stair-settings-open");
@@ -9902,6 +10055,9 @@ export function createWorldEditController(
       window.removeEventListener(EARTH_GRID_READY_EVENT, handleEarthGridReady);
       window.removeEventListener(LOCAL_PARCEL_SYNC, handleLocalParcelSync);
       window.removeEventListener("message", handleParentMessage);
+      window.removeEventListener("keydown",controlHeld,true);
+      window.removeEventListener("keyup",controlHeld,true);
+      window.removeEventListener("blur",resetSnap);
       window.removeEventListener("keydown", handleWorldEditKeyDown, true);
       disposeParcelGroup();
       disposeParcelGridGroup();
@@ -9910,8 +10066,10 @@ export function createWorldEditController(
       planningBuildingRoofPreviewAbortController = null;
       if (planningBuildingRoofPreviewTimer) window.clearTimeout(planningBuildingRoofPreviewTimer);
       planningBuildingRoofPreviewTimer = 0;
+      planPanel?.destroy();
       lineBrushQuickSettings?.destroy();
       planningBuildingEditVisuals.dispose();
+      planningAreaCache.destroy();
       lineBrushQuickSettings = null;
       storeyQuickSettings?.destroy();
       storeyQuickSettings = null;

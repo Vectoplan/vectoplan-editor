@@ -64,6 +64,7 @@ export interface PathBrushHeightConflict {
 
 export interface PathBrushConflictOptions {
   readonly threshold?: number;
+  readonly gradeLimitPct?: number;
   readonly elevatedResolution?: PathBrushElevatedResolution | null;
   readonly segmentChoices?: Readonly<Record<string, PathBrushElevatedResolution>>;
   readonly samplesPerBlock?: number;
@@ -681,13 +682,18 @@ export function resolvePathBrushHeightConflicts(
   for (const segment of draft.segments) {
     let maximumGap = 0;
     let maximumPenetration = 0;
+    let steep=false;
+    let last:PathBrushPoint|null=null;
     for (const point of segmentSamples(segment, options.samplesPerBlock ?? 1)) {
       const terrain = terrainHeightAt(Math.floor(point.x), Math.floor(point.z));
-      if (!Number.isFinite(terrain)) continue;
+      if (!Number.isFinite(terrain)) {last=null;continue}
+      if(last && options.gradeLimitPct && Math.abs(last.y-Number(terrain))>=.5 &&
+        Math.abs(last.y-Number(terrain))*100>options.gradeLimitPct*Math.hypot(last.x-point.x,last.z-point.z))steep=true;
+      last={x:point.x,z:point.z,y:Number(terrain)};
       maximumGap = Math.max(maximumGap, point.y - Number(terrain));
       maximumPenetration = Math.max(maximumPenetration, Number(terrain) - point.y);
     }
-    if (maximumGap >= threshold) {
+    if (maximumGap >= threshold || steep && maximumGap>=.5) {
       const id = `elevation_gap:${segment.index}`;
       const selected = options.segmentChoices?.[id] ?? options.elevatedResolution ?? null;
       conflicts.push({

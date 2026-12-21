@@ -2694,7 +2694,24 @@ export function withLoadedChunks(
   state: EditorState,
   chunks: readonly (ChunkApiRuntimeChunkContent | EditorChunkSummaryInput)[],
 ): EditorState {
-  return chunks.reduce((current, chunk) => withLoadedChunk(current, chunk), state);
+  if (!chunks.length) return state;
+  // A packet can contain the whole cached visibility ring. Copy the membership
+  // and summary table once per packet, not once for each chunk in that ring.
+  const loaded = new Set(state.world.loadedChunkKeys), visible = new Set(state.world.visibleChunkKeys);
+  const resolved = new Set<string>(), chunksByKey = { ...state.world.chunksByKey };
+  let chunkSize = state.world.chunkSize, cellSize = state.world.cellSize, lastLoadedChunkKey = state.world.lastLoadedChunkKey;
+  for (const chunk of chunks) {
+    const summary = createChunkSummaryFromContent(chunk);
+    loaded.add(summary.chunkKey); visible.add(summary.chunkKey); resolved.add(summary.chunkKey);
+    chunksByKey[summary.chunkKey] = summary; lastLoadedChunkKey = summary.chunkKey;
+    chunkSize = safeInteger((chunk as { chunkSize?: unknown }).chunkSize, chunkSize, 1, 512);
+    cellSize = safeNumber((chunk as { cellSize?: unknown }).cellSize, cellSize, 0.000001);
+  }
+  const dirtyChunkKeys = state.world.dirtyChunkKeys.filter(key => !resolved.has(key));
+  return { ...state, world: { ...state.world, chunkSize, cellSize, chunksByKey, lastLoadedChunkKey,
+    loadedChunkKeys: [...loaded], visibleChunkKeys: [...visible], dirtyChunkKeys,
+    failedChunkKeys: state.world.failedChunkKeys.filter(key => !resolved.has(key)),
+    chunkCount: Object.keys(chunksByKey).length, visibleChunkCount: visible.size, dirtyChunkCount: dirtyChunkKeys.length } };
 }
 
 export function withDirtyChunks(

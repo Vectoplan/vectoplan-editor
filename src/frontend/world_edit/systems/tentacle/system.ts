@@ -21,9 +21,9 @@ export function createTentacleSystem(hooks: TentacleSystemHooks): WorldEditSyste
     tool: "tentacle",
     aliases: ["tentacle-brush", "path-brush", "street-brush", "road-brush", "strasse", "straße"],
     ui: {
-      title: "Tentacle Brush",
+      title: "Straßen und Brücken",
       hint: "Linksklick setzt Punkte; halten zeichnet weiter. ESC beendet den Pfad. Anvisierte Punkte leuchten gelb: Linksklick verschiebt, Rechtsklick löscht. Rechtsklick außerhalb eines Punkts führt den Pfad aus.",
-      activationMessage: "Tentacle: Gelb markierte Stützpunkte mit Linksklick verschieben oder mit Rechtsklick löschen.",
+      activationMessage: "Straßen und Brücken · Gelb markierte Stützpunkte mit Linksklick verschieben oder mit Rechtsklick löschen.",
       maxDistance: 120,
       inventoryToolId: "tentacle",
       operations: WORLD_OPERATIONS,
@@ -36,7 +36,7 @@ export function createTentacleSystem(hooks: TentacleSystemHooks): WorldEditSyste
       showExecute: true,
       showClipboardStatus: false,
       resetLabel: "Pfad löschen",
-      resetMessage: "Tentacle-Pfad zurückgesetzt.",
+      resetMessage: "Straßenverlauf zurückgesetzt.",
     },
     behavior: {
       selectionVisualization: "none",

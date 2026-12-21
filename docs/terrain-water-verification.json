@@ -1,0 +1,24 @@
+{
+  "date": "2026-09-18",
+  "scope": "Isolated public Berlin DGM terrain patch, not the authenticated complete project",
+  "chunks": 50,
+  "horizontalBounds": [128, 128, 208, 208],
+  "verticalChunks": [-1, 0],
+  "camera": {"position": [194, 13, 207], "target": [170, -1, 160], "fov": 55},
+  "viewport": [700, 500],
+  "pixelRatio": 1,
+  "browser": "Chrome 153 / Codex in-app browser on Windows",
+  "gpu": "NVIDIA GeForce RTX 3070 / ANGLE D3D11",
+  "map": "Standard OpenStreetMap, zoom 19 in both views",
+  "measurement": "Stationary warm presentation, 15 seconds each, first second excluded",
+  "before": {"terrainVersion": 5, "triangles": 99507, "drawCalls": 354, "frames": 1051, "meanFrameMs": 13.33577545, "p95FrameMs": 13.4, "p99FrameMs": 13.5, "maxFrameMs": 14.3, "initialGeometryMs": 190.3},
+  "after": {"terrainVersion": 6, "renderCompilerVersion": 8, "triangles": 23974, "drawCalls": 323, "frames": 1051, "meanFrameMs": 13.33577545, "p95FrameMs": 13.4, "p99FrameMs": 13.5, "maxFrameMs": 14.5, "initialGeometryMs": 135.0},
+  "waterReadOnlyCheck": {"chunks": 84, "fallbacks": 0, "watercourseFeatures": 2, "segments": 9, "widthProvenance": "parcel-cross-section-estimate"},
+  "limits": [
+    "Both views reached approximately 75 FPS, so this is not evidence of an FPS speedup.",
+    "GPU execution time was not measured separately from frame pacing.",
+    "Initial geometry timings come from the isolated harness, not the production worker scheduler.",
+    "The normal project route returned 403 demo_mode_not_allowed in the available browser session.",
+    "A complete project cold/warm camera trip and interactive model-edit benchmark were not available; editing behavior is covered by regression tests."
+  ]
+}

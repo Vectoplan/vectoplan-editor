@@ -586,6 +586,16 @@ def get_blueprint_specs() -> tuple[BlueprintSpec, ...]:
                 "VECTOPLAN_EDITOR_PAGE_ROUTES_ENABLED",
             ),
         ),
+        BlueprintSpec(
+            module_name="routes.render",
+            attribute_name="render_bp",
+            url_prefix=None,
+            required=True,
+            default_enabled=True,
+            description="Versioned, project-scoped render artifacts",
+            public_path="/editor/api/render",
+            enabled_config_keys=("VECTOPLAN_EDITOR_RENDER_ARTIFACTS_ENABLED",),
+        ),
     )
 
 

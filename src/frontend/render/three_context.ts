@@ -379,9 +379,10 @@ function addDefaultLights(scene: THREE.Scene): THREE.Group {
   return group;
 }
 
-function addDefaultGrid(helperGroup: THREE.Group): THREE.GridHelper | null {
+function addDefaultGrid(helperGroup: THREE.Group): THREE.Object3D | null {
   try {
-    const grid = new THREE.GridHelper(64, 64, 0x334155, 0x1e293b);
+    const grid = (globalThis as any).VPDraft?.grid(THREE);
+    if (!grid) return null;
     grid.name = "debug_ground_grid";
     grid.position.y = -0.01;
     helperGroup.add(grid);

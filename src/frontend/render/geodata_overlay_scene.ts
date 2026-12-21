@@ -16,6 +16,7 @@ import { nowIsoString } from "@utils/time";
 import type { ThreeContextHandle } from "./three_context";
 import { createLod2BuildingScene } from "./lod2_building_scene";
 import { createTreeScene, treeInstancesFromChunk, type TreeInstance } from "./tree_scene";
+import { createRenderBudgetController, type RenderBudgetController } from './render_budget';
 
 const CONTRACT_VERSION = "geodata-overlays.v1" as const;
 const SCENE_KIND = "vectoplan-editor-geodata-overlay-scene.v1" as const;
@@ -42,12 +43,22 @@ interface OverlayTile {
   readonly label: string;
   readonly releaseKey: string;
   readonly tileKey: string;
-  readonly renderMode: "surface-lines" | "surface-ribbons";
+  readonly renderMode: "surface-lines" | "surface-ribbons" | "water-polygons" | "bridge-decks";
+  readonly source: Readonly<Record<string, unknown>>;
   readonly semanticRole: string;
   readonly classificationSource: boolean;
   readonly style: OverlayStyle;
   readonly lines: readonly SourceLine[];
   readonly surfaceWidths: readonly number[];
+  readonly heightSamples: readonly SourceLine[];
+  readonly decks: readonly BridgeDeck[];
+}
+
+interface BridgeDeck {
+  readonly id: string;
+  readonly corners: SourceLine;
+  readonly abutments: SourceLine;
+  readonly waterPoint: PointXZ;
 }
 
 interface BoundarySegmentXZ {
@@ -113,6 +124,7 @@ export interface GeodataOverlaySceneSnapshot {
 export interface GeodataOverlaySceneHandle {
   readonly kind: typeof SCENE_KIND;
   syncFromRegistry(registry: ChunkRegistryHandle, reason?: string): GeodataOverlaySceneStats;
+  syncFromRegistryAsync(registry: ChunkRegistryHandle, reason?: string, budget?: RenderBudgetController): Promise<GeodataOverlaySceneStats>;
   getGroup(): THREE.Group;
   getStats(): GeodataOverlaySceneStats;
   getSnapshot(): GeodataOverlaySceneSnapshot;
@@ -202,7 +214,7 @@ function parseOverlayTile(value: unknown): OverlayTile | null {
   const item = asRecord(value);
   if (!item) return null;
   const renderMode = safeString(item.renderMode, "");
-  if (renderMode !== "surface-lines" && renderMode !== "surface-ribbons") return null;
+  if (renderMode !== "surface-lines" && renderMode !== "surface-ribbons" && renderMode !== "water-polygons" && renderMode !== "bridge-decks") return null;
   const geometry = asRecord(item.geometry);
   if (!geometry || safeString(geometry.dimensions, "") !== "world-xz") return null;
   const id = safeString(item.id, "");
@@ -213,8 +225,9 @@ function parseOverlayTile(value: unknown): OverlayTile | null {
   const label = safeString(item.label, id);
   const parcelBoundary = `${id} ${datasetId} ${label} ${semanticRole}`.toLowerCase();
   const parsedStyle = parseStyle(item.style);
-  const isParcelBoundary = semanticRole === "parcel-boundary"
-    || ["parcel", "cadastr", "cadastre", "flurstueck", "grundstueck", "alkis"].some((token) => parcelBoundary.includes(token));
+  const isWater = semanticRole === 'watercourse' || semanticRole === 'water-area';
+  const isParcelBoundary = !isWater && (semanticRole === "parcel-boundary"
+    || ["parcel", "cadastr", "cadastre", "flurstueck", "grundstueck", "alkis"].some((token) => parcelBoundary.includes(token)));
   const isStreet = semanticRole === "street-network";
   const style: OverlayStyle = isParcelBoundary
     ? { ...parsedStyle, color: "#1687ff", opacity: Math.max(parsedStyle.opacity, 0.92), lineWidth: Math.max(3, parsedStyle.lineWidth) }
@@ -231,14 +244,25 @@ function parseOverlayTile(value: unknown): OverlayTile | null {
     releaseKey: safeString(item.releaseKey, "unknown-release"),
     tileKey,
     renderMode,
+    source: asRecord(item.source) ?? {},
     semanticRole: isParcelBoundary ? "parcel-boundary" : semanticRole,
     classificationSource: item.classificationSource === true,
     style,
     lines,
+    heightSamples: asArray(geometry.heightSamples).map(value=>parseLines([value])[0]??[]),
+    decks: asArray(geometry.decks).flatMap(value => {
+      const deck=asRecord(value);
+      if(!deck) return [];
+      const corners=parseLines([deck.corners])[0],abutments=parseLines([deck.abutments])[0];
+      const point=asArray(deck.waterPoint);
+      if(corners?.length!==4 || abutments?.length!==2 || point.length!==2
+        || !point.every(v=>typeof v==='number'&&Number.isFinite(v))) return [];
+      return [{id:safeString(deck.id,''),corners,abutments,waterPoint:point as unknown as PointXZ}];
+    }),
     surfaceWidths: lines.map((_, index) => safeNumber(
       rawSurfaceWidths[index],
       style.surfaceWidth,
-      { min: 0.1, max: 6 },
+      { min: 0.1, max: isWater ? 256 : 6 },
     )),
   };
 }
@@ -389,18 +413,19 @@ interface SurfaceColumnCacheEntry {
   readonly surface: ReadonlyMap<string, number>;
 }
 
-function buildVisibleSurfaceMap(
+function* buildVisibleSurfaceMap(
   registry: ChunkRegistryHandle,
   visibleChunkKeys: readonly string[],
   chunkSurfaceCache: Map<string, ChunkSurfaceCacheEntry>,
   surfaceColumns: Map<string, SurfaceColumnCacheEntry>,
-): ReadonlyMap<string, number> {
+): Generator<void, ReadonlyMap<string, number>> {
   const membersByColumn = new Map<string, ChunkSurfaceCacheEntry[]>();
   let chunkSize = 16;
   for (const cachedChunkKey of chunkSurfaceCache.keys()) {
     if (!registry.hasChunk(cachedChunkKey)) chunkSurfaceCache.delete(cachedChunkKey);
   }
   for (const chunkKey of visibleChunkKeys) {
+    yield;
     const chunk = registry.getChunk(chunkKey);
     if (!chunk) continue;
     chunkSize = chunk.chunkSize;
@@ -417,6 +442,7 @@ function buildVisibleSurfaceMap(
   for (const key of surfaceColumns.keys()) if (!membersByColumn.has(key)) surfaceColumns.delete(key);
   const columns = new Map<string, ReadonlyMap<string, number>>();
   for (const [key, members] of membersByColumn) {
+    yield;
     const previous = surfaceColumns.get(key);
     let surface = previous?.surface;
     if (!previous || members.length !== previous.members.length || members.some((member, index) => member !== previous.members[index])) {
@@ -611,6 +637,43 @@ function appendDrapedSourceLine(
   return emitted;
 }
 
+/** Continuous water height from terrain cell centres; every dependency goes
+ * through the existing sampled-column invalidation and cooperative scheduler. */
+function waterSurfaceHeight(surface: ReadonlyMap<string, number>, x:number, z:number): number | undefined {
+  const fallback=surface.get(horizontalCellKey(x,z));
+  if(fallback===undefined) return undefined;
+  const x0=Math.floor(x-.5),z0=Math.floor(z-.5),u=x-.5-x0,v=z-.5-z0;
+  const values=[[x0,z0],[x0+1,z0],[x0+1,z0+1],[x0,z0+1]].map(([px,pz])=>surface.get(`${px}:${pz}`)??fallback);
+  return values[0]*(1-u)*(1-v)+values[1]*u*(1-v)+values[2]*u*v+values[3]*(1-u)*v;
+}
+
+function appendWaterTriangle(positions:number[], line:SourceLine, tile:OverlayTile, surface:ReadonlyMap<string,number>, samples?:SourceLine): number {
+  if(line.length!==3) return 0;
+  const heights=(samples?.length===3?samples:line).map(([x,z])=>waterSurfaceHeight(surface,x,z));
+  if(heights.some(value=>value===undefined)) return 0;
+  for(let i=0;i<3;i++) positions.push(line[i][0],heights[i]!+tile.style.verticalOffset,line[i][1]);
+  return 1;
+}
+
+/** A crossing is a visual placeholder, with a level deck spanning both banks.
+ * Sampling uses the normal terrain dependency tracker, including missing cells. */
+function appendBridgeDeck(positions:number[], deck:BridgeDeck, tile:OverlayTile,
+  surface:ReadonlyMap<string,number>, emitted:Set<string>):number {
+  const identity=deck.id || JSON.stringify(deck.corners);
+  if(emitted.has(identity)) return 0;
+  const banks=deck.abutments.map(([x,z])=>waterSurfaceHeight(surface,x,z));
+  const water=waterSurfaceHeight(surface,...deck.waterPoint);
+  if(banks.some(y=>y===undefined)||water===undefined) return 0;
+  const bankCorners=deck.corners.map(([x,z])=>waterSurfaceHeight(surface,x,z)).filter((y):y is number=>y!==undefined);
+  const top=Math.max(...banks as number[],...bankCorners,water+2.3)+tile.style.verticalOffset;
+  const vertices=[...deck.corners.map(([x,z])=>[x,top,z]),...deck.corners.map(([x,z])=>[x,top-.8,z])];
+  const faces=[[0,1,2],[0,2,3],[4,6,5],[4,7,6],[0,4,5],[0,5,1],
+    [1,5,6],[1,6,2],[2,6,7],[2,7,3],[3,7,4],[3,4,0]];
+  for(const face of faces) for(const index of face) positions.push(...vertices[index]!);
+  emitted.add(identity);
+  return faces.length;
+}
+
 function appendDrapedSourceRibbon(
   positions: number[],
   emittedSegments: Set<string>,
@@ -633,7 +696,7 @@ function appendDrapedSourceRibbon(
       const factor = index / steps;
       const x = sourceStart[0] + (sourceDx * factor);
       const z = sourceStart[1] + (sourceDz * factor);
-      const surfaceY = surface.get(horizontalCellKey(x, z));
+      const surfaceY = tile.semanticRole==='watercourse' ? waterSurfaceHeight(surface,x,z) : surface.get(horizontalCellKey(x, z));
       const current: readonly [number, number, number] | null = surfaceY === undefined
         ? null
         : [x, surfaceY + tile.style.verticalOffset, z];
@@ -688,7 +751,7 @@ function appendDrapedRibbonCaps(
 ): void {
   const segmentCount = 12;
   for (const [pointIndex, point] of line.entries()) {
-    const surfaceY = surface.get(horizontalCellKey(point[0], point[1]));
+    const surfaceY = tile.semanticRole==='watercourse' ? waterSurfaceHeight(surface,point[0],point[1]) : surface.get(horizontalCellKey(point[0], point[1]));
     if (surfaceY === undefined) continue;
     const centerY = surfaceY + tile.style.verticalOffset;
     const capKey = [
@@ -768,6 +831,7 @@ export function createGeodataOverlayScene(
   let lastError: Record<string, unknown> | null = null;
   let earthGridSignature = "";
   let registrySignature = "";
+  let syncGeneration = 0;
   const chunkSurfaceCache = new Map<string, ChunkSurfaceCacheEntry>();
   const surfaceColumns = new Map<string, SurfaceColumnCacheEntry>();
   const overlayChunkCache = new Map<string, { revision: string; tiles: readonly OverlayTile[]; trees: readonly TreeInstance[]; earthGrid: EarthGridFrameContract | null }>();
@@ -793,12 +857,18 @@ export function createGeodataOverlayScene(
   }
   status = "ready";
 
-  function syncFromRegistry(
+  function* prepareFromRegistry(
     registry: ChunkRegistryHandle,
     reason = "registry-sync",
-  ): GeodataOverlaySceneStats {
+  ): Generator<void, GeodataOverlaySceneStats> {
     if (status === "disposed") return stats;
     const visibleChunkKeys = registry.getVisibleChunkKeys();
+    const sourceChunks = new Map(visibleChunkKeys.map(key => [key, registry.getChunk(key)]));
+    const snapshotRegistry = {
+      getVisibleChunkKeys: () => visibleChunkKeys,
+      getChunk: (key: string) => sourceChunks.get(key) ?? null,
+      hasChunk: (key: string) => registry.hasChunk(key),
+    } as ChunkRegistryHandle;
     const nextRegistrySignature = visibleChunkKeys.map((chunkKey) => {
       const chunk = registry.getChunk(chunkKey);
       return `${chunkKey}@${chunk ? chunkSurfaceRevision(chunk) : "missing"}`;
@@ -812,16 +882,16 @@ export function createGeodataOverlayScene(
     }
     status = "syncing";
     try {
-      const surface = buildVisibleSurfaceMap(registry, visibleChunkKeys, chunkSurfaceCache, surfaceColumns);
+      const surface = yield* buildVisibleSurfaceMap(snapshotRegistry, visibleChunkKeys, chunkSurfaceCache, surfaceColumns);
       // Shared, read-only draping truth for parcel selections and any future
       // plan guides.  Keeping it on the overlay group prevents another terrain
       // sampler from slowly diverging from the yellow cadastral lines.
-      group.userData.surfaceCellY = surface;
       const tilesByIdentity = new Map<string, OverlayTile>();
       const treeInstances: TreeInstance[] = [];
       let earthGrid: EarthGridFrameContract | null = null;
       for (const chunkKey of visibleChunkKeys) {
-        const chunk = registry.getChunk(chunkKey);
+        yield;
+        const chunk = snapshotRegistry.getChunk(chunkKey);
         if (!chunk) continue;
         let cached = overlayChunkCache.get(chunkKey);
         const revision = chunkSurfaceRevision(chunk);
@@ -837,20 +907,6 @@ export function createGeodataOverlayScene(
       }
 
       for (const key of overlayChunkCache.keys()) if (!registry.hasChunk(key)) overlayChunkCache.delete(key);
-
-      if (earthGrid) {
-        group.userData.earthGrid = earthGrid;
-        const nextSignature = JSON.stringify(earthGrid);
-        if (nextSignature !== earthGridSignature) {
-          earthGridSignature = nextSignature;
-          try {
-            window.dispatchEvent(new CustomEvent(EARTH_GRID_READY_EVENT, { detail: earthGrid }));
-          } catch {
-            // The renderer also exposes the frame through group.userData.
-          }
-        }
-      }
-      group.userData.treeCount = trees.sync(treeInstances);
 
       const overlays = new Map<string, {
         tile: OverlayTile;
@@ -881,6 +937,7 @@ export function createGeodataOverlayScene(
         let unchanged = cached?.signature === signature;
         if (unchanged && cached) {
           for (const [columnKey, cells] of cached.sampledColumns) {
+            yield;
             if (surface instanceof ChunkedSurfaceMap && cached.surface instanceof ChunkedSurfaceMap
               && surface.columns.get(columnKey) === cached.surface.columns.get(columnKey)) continue;
             for (const cell of cells) if (surface.get(cell) !== cached.surface.get(cell)) { unchanged = false; break; }
@@ -893,7 +950,6 @@ export function createGeodataOverlayScene(
           tileCount: tiles.length, sourceLineCount: tiles.reduce((sum, item) => sum + item.lines.length, 0), renderedSegmentCount: 0,
         };
         if (unchanged && cached) {
-          cached.surface = surface;
           current.renderedSegmentCount = cached.renderedSegmentCount;
           reusedOverlays.add(overlayId); overlays.set(overlayId, current); continue;
         }
@@ -906,15 +962,44 @@ export function createGeodataOverlayScene(
           return surface.get(key);
         } } as ReadonlyMap<string, number>;
         for (const tile of tiles) {
-          for (const line of tile.lines) {
-            current.renderedSegmentCount += tile.renderMode === "surface-ribbons"
-              ? appendDrapedSourceRibbon(current.ribbonPositions, current.emitted, tile, line, sampledSurface)
+          if(tile.renderMode==='bridge-decks') {
+            for(const deck of tile.decks) {
+              yield;
+              current.renderedSegmentCount+=appendBridgeDeck(current.ribbonPositions,deck,tile,sampledSurface,current.emitted);
+            }
+            continue;
+          }
+          for (const [lineIndex, line] of tile.lines.entries()) {
+            yield;
+            const lineTile=tile.semanticRole==='watercourse'
+              ? {...tile,style:{...tile.style,surfaceWidth:tile.surfaceWidths[lineIndex]??tile.style.surfaceWidth}} : tile;
+            current.renderedSegmentCount += tile.renderMode === 'water-polygons'
+              ? appendWaterTriangle(current.ribbonPositions,line,tile,sampledSurface,tile.heightSamples[lineIndex])
+              : tile.renderMode === "surface-ribbons"
+              ? appendDrapedSourceRibbon(current.ribbonPositions, current.emitted, lineTile, line, sampledSurface)
               : appendDrapedSourceLine(current.linePositions, current.emitted, tile, line, sampledSurface);
           }
         }
         overlays.set(overlayId, current);
         nextRenderDependencies.set(overlayId, { signature, sampledColumns });
       }
+      // Preparation retains the previous complete presentation. A replacement
+      // or removal during a yield must not publish an obsolete draping model.
+      for (const [key, chunk] of sourceChunks) if (registry.getChunk(key) !== chunk) {
+        status = "ready"; return stats;
+      }
+      group.userData.surfaceCellY = surface;
+      if (earthGrid) {
+        group.userData.earthGrid = earthGrid;
+        const nextSignature = JSON.stringify(earthGrid);
+        if (nextSignature !== earthGridSignature) {
+          earthGridSignature = nextSignature;
+          try { window.dispatchEvent(new CustomEvent(EARTH_GRID_READY_EVENT, { detail: earthGrid })); }
+          catch { /* Also exposed through group.userData. */ }
+        }
+      }
+      group.userData.treeCount = trees.sync(treeInstances);
+      for (const id of reusedOverlays) overlayRenderCache.get(id)!.surface = surface;
       // Keep unchanged GPU buffers/materials alive. Only replaced/hidden overlay
       // objects are disposed; a block edit outside these samples does no remesh.
       for (const [id, cached] of overlayRenderCache) {
@@ -978,14 +1063,19 @@ export function createGeodataOverlayScene(
         if (!wideParcel) geometry.setAttribute(
           "position",
           new THREE.Float32BufferAttribute(
-            overlay.tile.renderMode === "surface-ribbons"
+            overlay.tile.renderMode !== "surface-lines"
               ? overlay.ribbonPositions
               : overlay.linePositions,
             3,
           ),
         );
         geometry.computeBoundingSphere();
-        const material = overlay.tile.renderMode === "surface-ribbons"
+        const water=overlay.tile.semanticRole==='watercourse'||overlay.tile.semanticRole==='water-area';
+        const bridge=overlay.tile.semanticRole==='bridge-placeholder';
+        if(water||bridge) geometry.computeVertexNormals();
+        const material = water||bridge ? new THREE.MeshStandardMaterial({color:overlay.tile.style.color,
+          roughness:bridge ? .85 : .24,metalness:bridge ? 0 : .12,side:THREE.DoubleSide,depthWrite:true,
+          polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}) : overlay.tile.renderMode === "surface-ribbons"
           ? new THREE.MeshBasicMaterial({
             color: overlay.tile.style.color,
             // Opaque road surfaces avoid the dark, blotchy result caused by
@@ -1025,7 +1115,7 @@ export function createGeodataOverlayScene(
             depthWrite: false,
             toneMapped: false,
           });
-        const drawable = overlay.tile.renderMode === "surface-ribbons"
+        const drawable = overlay.tile.renderMode !== "surface-lines"
           ? new THREE.Mesh(geometry, material)
           : wideParcel
             ? new LineSegments2(geometry as LineSegmentsGeometry, material as LineMaterial)
@@ -1039,13 +1129,14 @@ export function createGeodataOverlayScene(
           releaseKey: overlay.tile.releaseKey,
           semanticRole: overlay.tile.semanticRole,
           classificationSource: overlay.tile.classificationSource,
+          source: overlay.tile.source,
           affectsVoxelState: false,
           affectsCollision: false,
         };
         lineGroup.add(drawable); drawables.push(drawable);
       }
 
-      const buildingStats = buildings.sync(registry);
+      const buildingStats = buildings.sync(snapshotRegistry);
       group.userData.visualLayerResolutions = buildings.getVisualLayerResolutions();
       stats = {
         buildingCount: buildingStats.buildingCount,
@@ -1081,7 +1172,22 @@ export function createGeodataOverlayScene(
 
   return {
     kind: SCENE_KIND,
-    syncFromRegistry,
+    syncFromRegistry(registry, reason) {
+      syncGeneration++;
+      const work = prepareFromRegistry(registry, reason);
+      let step = work.next(); while (!step.done) step = work.next();
+      return step.value;
+    },
+    async syncFromRegistryAsync(registry, reason, budget = createRenderBudgetController()) {
+      const generation = ++syncGeneration, work = prepareFromRegistry(registry, reason);
+      try {
+        while (generation === syncGeneration && status !== 'disposed') {
+          const step = work.next(); if (step.done) return step.value;
+          await budget.checkpoint();
+        }
+        return stats;
+      } finally { work.return(stats); }
+    },
     suppressTree: (id) => trees.suppress(id),
     getGroup: () => group,
     getStats: () => stats,
@@ -1096,6 +1202,7 @@ export function createGeodataOverlayScene(
     }),
     dispose(reason?: string): void {
       if (status === "disposed") return;
+      syncGeneration++;
       buildings.dispose();
       trees.dispose();
       clearGroup(group);

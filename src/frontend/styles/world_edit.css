@@ -300,3 +300,8 @@
 .editor-solar-panel button:disabled { opacity:.5;cursor:default; }
 
 @media (max-width: 520px), (max-height: 700px) { .editor-solar-panel { right:8px; } }
+
+.editor-stair-quick-settings {overflow:auto;max-height:calc(100% - 32px)}
+.editor-stair-quick-settings__grid input {border:1px solid #c9d9e7;border-radius:8px;min-width:0;padding:9px;color:#18324b;background:#f7fbfe}
+.editor-stair-quick-settings output {display:block;padding:9px 0;color:#15578c;font-size:12px}
+.editor-stair-quick-settings output[data-error] {color:#b43e24}

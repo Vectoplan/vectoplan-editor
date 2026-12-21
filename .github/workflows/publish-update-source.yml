@@ -13,7 +13,12 @@ permissions:
   contents: write
 
 jobs:
+  validate:
+    uses: ./.github/workflows/performance-contract.yml
+    permissions:
+      contents: read
   publish:
+    needs: validate
     runs-on: ubuntu-24.04
     steps:
       - name: Check out immutable source and tags
@@ -37,4 +42,3 @@ jobs:
             --verify-tag \
             --title "${GITHUB_REPOSITORY#*/} ${RELEASE_TAG}" \
             --generate-notes
-

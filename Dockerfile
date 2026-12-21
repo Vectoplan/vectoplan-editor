@@ -89,6 +89,10 @@ RUN set -eux; \
 WORKDIR ${APP_HOME}
 
 COPY src/frontend ./src/frontend
+COPY src/bootstrap ./src/bootstrap
+COPY tools ./tools
+COPY performance ./performance
+COPY tests ./tests
 
 
 # -----------------------------------------------------------------------------
@@ -106,14 +110,7 @@ WORKDIR ${APP_HOME}
 RUN set -eux; \
     rm -rf "${STATIC_EDITOR_DIR}"; \
     mkdir -p "${STATIC_EDITOR_DIR}"; \
-    if node -e 'const scripts=require("./package.json").scripts||{}; process.exit(scripts.typecheck ? 0 : 1);'; then \
-        npm run typecheck; \
-    fi; \
-    if node -e 'const scripts=require("./package.json").scripts||{}; process.exit(scripts["build:only"] ? 0 : 1);'; then \
-        npm run build:only; \
-    else \
-        npm run build; \
-    fi; \
+    npm run check; \
     test -f "${STATIC_EDITOR_DIR}/manifest.json"; \
     STATIC_EDITOR_DIR="${STATIC_EDITOR_DIR}" node -e 'const fs=require("fs"); const path=require("path"); const staticDir=process.env.STATIC_EDITOR_DIR || "/opt/vectoplan/services/vectoplan-editor/static/editor"; const manifestPath=path.join(staticDir,"manifest.json"); const manifest=JSON.parse(fs.readFileSync(manifestPath,"utf8")); const entries=Object.entries(manifest).filter(([,value]) => value && value.isEntry); if (!entries.length) { throw new Error("Vite manifest enthält keinen Entry mit isEntry=true."); } const jsFiles=entries.map(([,value]) => value && value.file).filter((file) => typeof file === "string" && file.endsWith(".js")); if (!jsFiles.length) { throw new Error("Vite manifest enthält keinen Entry-JS."); } const missing=jsFiles.filter((file) => !fs.existsSync(path.join(staticDir,file))); if (missing.length) { throw new Error("Manifest verweist auf fehlende JS-Datei: " + missing.join(", ")); } console.log("Vite manifest OK:", jsFiles.join(", "));'
 
@@ -204,6 +201,7 @@ RUN set -eux; \
             "${APP_USER}"; \
     fi; \
     mkdir -p "${APP_HOME}"; \
+    mkdir -p "${APP_HOME}/instance/render-artifacts"; \
     chown -R "${APP_USER}:${APP_USER}" "${APP_HOME}"
 
 
@@ -248,6 +246,11 @@ RUN set -eux; \
 # -----------------------------------------------------------------------------
 
 COPY --from=frontend-builder /opt/vectoplan/services/vectoplan-editor/static/editor ./static/editor
+COPY --from=frontend-builder /opt/vectoplan/services/vectoplan-editor/build/render_compiler.mjs ./build/render_compiler.mjs
+COPY --from=frontend-builder /usr/local/bin/node /usr/local/bin/node
+
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* && node --version
 
 
 # -----------------------------------------------------------------------------
@@ -274,6 +277,9 @@ RUN set -eux; \
 # -----------------------------------------------------------------------------
 
 USER ${APP_USER}
+
+# The same cache/access/timeout tests gate local images and CI releases.
+RUN python -m pytest -q -p no:cacheprovider tests/test_render_artifacts.py
 
 
 # -----------------------------------------------------------------------------

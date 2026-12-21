@@ -57,6 +57,7 @@ class EditorAccessContext:
     can_materialize: bool
     ticket_id: str
     expires_at: int
+    core_project_id: str = ""
 
     @classmethod
     def from_claims(cls, claims: Mapping[str, Any]) -> "EditorAccessContext":
@@ -84,6 +85,7 @@ class EditorAccessContext:
             can_materialize=flag("can_materialize"),
             ticket_id=text("jti", 180),
             expires_at=int(claims.get("exp") or 0),
+            core_project_id=text("core_project_id"),
         )
         if not context.app_project_id or not context.chunk_project_id or not context.world_id:
             raise EditorAccessError(
@@ -285,6 +287,7 @@ def _mint_session_ticket(context: EditorAccessContext) -> tuple[str, int]:
         "kind": "editor_session",
         "workspace": "editor3d",
         "app_project_id": context.app_project_id,
+        "core_project_id": context.core_project_id,
         "chunk_project_id": context.chunk_project_id,
         "world_id": context.world_id,
         "universe_id": context.universe_id,

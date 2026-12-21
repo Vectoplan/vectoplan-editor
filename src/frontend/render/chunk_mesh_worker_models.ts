@@ -1,4 +1,5 @@
 import type { ConstructionMeshWorkerBuffer, ConstructionMeshWorkerGroup } from './construction_mesh_worker_models';
+import type { ChunkRenderInput } from './chunk_render_compiler';
 
 export interface ChunkMeshBoundaryMasks {
   readonly negativeX: Uint8Array;
@@ -19,6 +20,7 @@ export interface ChunkMeshWorkerChunk {
   readonly cells: Int32Array;
   readonly boundaries: ChunkMeshBoundaryMasks;
   readonly constructionGroups?: readonly ConstructionMeshWorkerGroup[];
+  readonly compilation?: ChunkRenderInput;
 }
 
 export interface ChunkMeshWorkerBuffer {
@@ -36,6 +38,8 @@ export interface ChunkMeshWorkerResult {
   readonly quadCount: number;
   readonly triangleCount: number;
   readonly buildMs: number;
+  readonly artifact?: ArrayBuffer;
+  readonly cache?: Record<string, number>;
   readonly constructionBuffers?: readonly ConstructionMeshWorkerBuffer[];
   readonly constructionBuildMs?: number;
   /** Epoch clocks are comparable across Window/Worker performance time origins. */

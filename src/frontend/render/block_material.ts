@@ -20,6 +20,7 @@ function paletteColor(entry: BlockPalette | null): THREE.Color {
 /** The same material for committed chunks and a draft awaiting scene reload. */
 export function createBlockMaterial(entry: BlockPalette | null): THREE.MeshStandardMaterial {
   const material = new THREE.MeshStandardMaterial({ color: paletteColor(entry), roughness: 0.88, metalness: 0.02 });
+  material.userData.vectoplanBlockTypeId = entry?.blockTypeId ?? null;
   if (entry?.blockTypeId !== "lod2_exterior_wall") {
     applyMaterialAppearance(material, getMaterialAppearance(entry?.blockTypeId) ?? fallbackMaterialAppearance(entry?.blockTypeId));
   }

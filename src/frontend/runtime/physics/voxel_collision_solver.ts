@@ -76,6 +76,7 @@ import type {
  */
 
 export interface VoxelCollisionQueryLike {
+  readonly cadStepHeight?: number;
   readonly getBlockingBlockAabbsForAabb: (
     aabb: PhysicsAabb,
     options?: {
@@ -1288,13 +1289,14 @@ export function resolveAabbMovement(
     let appliedDelta = { ...ZERO_PHYSICS_VECTOR };
     const axisResults: VoxelCollisionAxisResult[] = [];
     const blockedAxes: PhysicsAxis[] = [];
+    let stepHeight = (input.query as VoxelCollisionQueryLike).cadStepHeight ?? 0;
 
     for (const axis of config.axisOrder) {
       const deltaForAxis = getDeltaForAxis(
         requestedDelta,
         axis,
       );
-      const axisResult = resolveAabbMovementAxis(
+      let axisResult = resolveAabbMovementAxis(
         currentAabb,
         axis,
         deltaForAxis,
@@ -1302,6 +1304,25 @@ export function resolveAabbMovement(
         config,
       );
 
+      // Only a grounded player may climb. Sweep the entire player volume
+      // up, across and down so a low lintel or a wall still stops movement.
+      if (axis !== "y" && axisResult.blocked && stepHeight > 0 &&
+          requestedDelta.y <= 0 && !axisResult.queryFailed &&
+          !axisResult.collisionResult.cellsResult.missingCellCount) {
+        const ground = safeProbe(input.query, createGroundProbeAabb(currentAabb, config.groundProbeDistance), config);
+        if (ground.ok && ground.collides && !ground.missingCellCount) {
+          const up = resolveAabbMovementAxis(currentAabb, "y", stepHeight, input.query, config);
+          const over = resolveAabbMovementAxis(up.afterAabb, axis, deltaForAxis, input.query, config);
+          const down = resolveAabbMovementAxis(over.afterAabb, "y", -up.appliedDelta - .01, input.query, config);
+          const rise = up.appliedDelta + down.appliedDelta;
+          if (!over.blocked && down.blocked && rise > config.epsilon && rise <= stepHeight &&
+              [up,over,down].every(r => !r.queryFailed && !r.collisionResult.cellsResult.missingCellCount)) {
+            axisResult = {...over, beforeAabb:currentAabb, afterAabb:down.afterAabb};
+            appliedDelta = addDeltaForAxis(appliedDelta, "y", rise);
+            stepHeight = 0;
+          }
+        }
+      }
       axisResults.push(axisResult);
       warnings.push(...axisResult.warnings);
 

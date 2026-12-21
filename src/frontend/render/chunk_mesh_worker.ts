@@ -1,5 +1,10 @@
 /// <reference lib="webworker" />
 import { buildConstructionMeshBuffers, constructionMeshTransfers } from './construction_mesh_worker_geometry';
+import { compileChunkRender } from './chunk_render_compiler';
+import { encodeRenderArtifact } from './render_artifact';
+import { renderContentKey, readRenderArtifact, writeRenderArtifact, renderArtifactCacheSnapshot } from './render_artifact_cache';
+import { buildRenderLevels } from './render_lod_compiler';
+import { loadOrCompileRemoteArtifact } from './render_artifact_service';
 
 import type {
   ChunkMeshWorkerBuffer,
@@ -41,9 +46,15 @@ function createBuffers(): MutableBuffers {
   return { positions: [], normals: [], uvs: [], indices: [], quadCount: 0 };
 }
 
-function buildMesh(request: ChunkMeshWorkerRequest): ChunkMeshWorkerResult {
+async function buildMesh(request: ChunkMeshWorkerRequest): Promise<ChunkMeshWorkerResult> {
   const startedAt = performance.now();
   const chunk = request.chunk;
+  if (chunk.compilation) {
+    const artifact = compileChunkRender(chunk.compilation, chunk.cells, chunk.boundaries);
+    await buildRenderLevels(artifact);
+    return { chunkKey: chunk.chunkKey, buffers: [], quadCount: artifact.quadCount,
+      triangleCount: artifact.triangleCount, artifact: encodeRenderArtifact(artifact), buildMs: performance.now() - startedAt };
+  }
   const size = chunk.chunkSize;
   const byCellValue = new Map<number, MutableBuffers>();
 
@@ -191,12 +202,19 @@ function buildMesh(request: ChunkMeshWorkerRequest): ChunkMeshWorkerResult {
   };
 }
 
-self.onmessage = (event: MessageEvent<ChunkMeshWorkerRequest>): void => {
+self.onmessage = async (event: MessageEvent<ChunkMeshWorkerRequest>): Promise<void> => {
   const request = event.data;
   const workerStartedAtEpochMs = performance.timeOrigin + performance.now();
   try {
-    const result = buildMesh(request);
+    const key = request.chunk.compilation && globalThis.crypto?.subtle ? await renderContentKey(request.chunk) : null;
+    const local = key ? await readRenderArtifact(key) : undefined;
+    const cached = local ?? (key ? await loadOrCompileRemoteArtifact(key, request.chunk) : undefined);
+    const result: ChunkMeshWorkerResult = cached
+      ? { chunkKey: request.chunk.chunkKey, buffers: [], quadCount: 0, triangleCount: 0, artifact: cached, buildMs: 0 }
+      : await buildMesh(request);
+    if (key && result.artifact && !local) await writeRenderArtifact(key, result.artifact);
     const transfers: Transferable[] = [];
+    if (result.artifact) transfers.push(result.artifact);
     for (const buffer of result.buffers) {
       transfers.push(
         buffer.positions.buffer,
@@ -207,7 +225,7 @@ self.onmessage = (event: MessageEvent<ChunkMeshWorkerRequest>): void => {
     }
     transfers.push(...constructionMeshTransfers(result.constructionBuffers ?? []));
     const response: ChunkMeshWorkerResponse = { id: request.id, ok: true, result: {
-      ...result, workerStartedAtEpochMs,
+      ...result, cache: renderArtifactCacheSnapshot(), workerStartedAtEpochMs,
       workerFinishedAtEpochMs: performance.timeOrigin + performance.now(),
     } };
     self.postMessage(response, { transfer: transfers });

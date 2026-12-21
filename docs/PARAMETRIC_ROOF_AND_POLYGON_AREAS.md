@@ -142,3 +142,21 @@ Flächenschwerpunkt dient als Beschriftungspunkt.
 - Editor-Systeme: `npm run test:world-edit-systems`
 - Editor-Typen: `npm run typecheck`
 - Editor-Bundle: `npm run build` mit Node.js 20.19+ oder 22.12+
+
+## Treppen und Straßen im WorldEdit-Werkzeug
+
+Mit **Treppe** den Treppenraum umfahren und mit Enter oder Esc schließen.
+Antritt, Laufart, Breite, Höhe, Schrittmaß und Anzahl der Auftritte einstellen.
+Der Vorschau- und Chunk-Compiler verwenden denselben Lauf. Die Anzahl der Steigungen
+ist die Auftrittszahl plus eins. Die Auftrittstiefe ergibt sich aus dem Schrittmaß
+abzüglich der doppelten Steigung. Die Platzprüfung ist eine Modellierungshilfe.
+**Übernehmen** speichert den Lauf. Eine vorhandene Treppe mit aktivem Treppenwerkzeug
+anklicken und die Werte erneut ändern. Die fachliche `stairId` bleibt beim Austausch
+der technischen Objektgeneration per ObjectBatch erhalten.
+
+**Straßen und Brücken** verwendet weiter den internen Werkzeugschlüssel `tentacle`.
+Die Vorschau prüft die verfügbaren Geländeproben entlang der Linie. Bei Höhenlücken
+schaltet A auf Aufschüttung und B auf Brücke. Nach der Änderung am Straßenverlauf
+speichert ein separater ObjectBatch räumliche Hilfskörper mit `voxelOccupancy: none`.
+Der Straßenbefehl und der Stapel können getrennt fehlschlagen. Tunnel bleiben ein
+Planungshinweis. Fehlende Geländeproben werden nicht als Höhenlücke gewertet.

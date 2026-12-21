@@ -1,2 +1,5 @@
 .tmp-tests/
+node_modules/
+build/
+__pycache__/
 static/qa/

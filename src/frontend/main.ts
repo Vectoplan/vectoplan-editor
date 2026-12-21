@@ -1,6 +1,7 @@
 // services/vectoplan-editor/src/frontend/main.ts
 import { createChunkApiClient } from "@api/chunk_api_client";
 import "./styles/mobile_ui.css";
+import "./styles/loading_ui.css";
 import "./styles/realtime_environment.css";
 import "./styles/world_edit.css";
 import "./styles/editor_workspace_modes.css";
@@ -962,13 +963,16 @@ async function bootVectoplanEditor(trigger: string): Promise<VectoplanEditorRunt
     setDomBootMessage(domRefs, "Runtime-State wird vorbereitet.");
 
     const abortController = new AbortController();
+    let showCadScene: ((visible: boolean) => void) | undefined;
     let embeddedWorkspaceVisible = true;
     let editorRootIntersecting = true;
     const syncEmbeddedWorkspaceVisibility = (reason: string): void => {
       const sceneRuntime = runtime?.getSceneRuntime();
       if (!sceneRuntime) return;
 
-      if (embeddedWorkspaceVisible && editorRootIntersecting && !document.hidden) {
+      const visible = embeddedWorkspaceVisible && editorRootIntersecting && !document.hidden;
+      showCadScene?.(visible);
+      if (visible) {
         sceneRuntime.start(reason);
       } else {
         sceneRuntime.pause(reason);
@@ -1095,6 +1099,16 @@ async function bootVectoplanEditor(trigger: string): Promise<VectoplanEditorRunt
     await initializeRuntime(runtime);
     syncEmbeddedWorkspaceVisibility("editor.initialize.visibility-sync");
 
+    const grant = new URLSearchParams(location.hash.slice(1)).get("cad_access");
+    if (grant?.startsWith("ro.") || grant?.startsWith("rw.")) {
+      void import("./scene/cad_project_scene").then(({connectCadScene}) => {
+        const scene = sceneRuntime.getScene();
+        if (!scene || abortController.signal.aborted) return;
+        const {projectId, worldId} = bootstrap.runtime.chunk;
+        showCadScene = connectCadScene(scene, projectId, worldId, grant, abortController.signal, {root:rootElement,runtime:sceneRuntime});
+        showCadScene(embeddedWorkspaceVisible && editorRootIntersecting && !document.hidden);
+      }).catch(() => console.warn("CAD-Ansicht konnte nicht geladen werden."));
+    }
     const worldEditController = createWorldEditController({
       root: rootElement,
       bootstrap,

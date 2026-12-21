@@ -85,11 +85,11 @@ test("keeps semantic objectRefs from the productive batch envelope in runtime ch
   assert.deepEqual((runtime.raw.raw as { objectRefs: unknown[] }).objectRefs, [semanticRef]);
 });
 
-test("renders CAD walls as their persisted full block cells instead of a thin extrusion", () => {
+test("renders CAD walls from the same precise footprint as the 2D plan", () => {
   assert.equal(shouldRenderSemanticFootprint({
     objectTypeId: "building_wall",
     metadata: { source: "vectoplan-cad", semanticRole: "wall", thicknessMm: 115 },
-  }), false);
+  }), true);
   assert.equal(shouldRenderSemanticFootprint({
     objectTypeId: "space_room",
     metadata: { source: "vectoplan-cad", semanticRole: "room" },
@@ -98,6 +98,11 @@ test("renders CAD walls as their persisted full block cells instead of a thin ex
     objectTypeId: "parcel_grid_body",
     metadata: { source: "vectoplan-editor" },
   }), true);
+});
+
+test("explicit voxel-only objects keep their block geometry", () => {
+  assert.equal(shouldRenderSemanticFootprint({objectTypeId:"building_wall",
+    metadata:{source:"vectoplan-cad",renderProfile:"voxel-only"}}),false);
 });
 
 test("renders persisted planning build areas without voxel occupancy", () => {

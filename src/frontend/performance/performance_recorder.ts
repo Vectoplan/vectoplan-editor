@@ -1,5 +1,6 @@
 import { createResourceCapture } from "./capture_observability";
 import { createGpuCapture } from "./gpu_capture";
+import { RENDER_COMPILER_VERSION } from '../render/render_artifact';
 
 export interface PerformancePhaseSample {
   readonly cameraPhysicsMs: number;
@@ -366,6 +367,7 @@ export function createPerformanceRecorder(
               readonly duration?: number;
               readonly sourceURL?: string;
               readonly sourceFunctionName?: string;
+              readonly sourceCharPosition?: number;
               readonly invokerType?: string;
               readonly invoker?: string;
             }[];
@@ -393,6 +395,7 @@ export function createPerformanceRecorder(
               durationMs: rounded(script.duration ?? 0),
               sourceUrl: script.sourceURL ?? "",
               functionName: script.sourceFunctionName ?? "",
+              sourceCharPosition: script.sourceCharPosition ?? null,
               invokerType: script.invokerType ?? "",
               invoker: script.invoker ?? "",
             })),
@@ -623,6 +626,7 @@ export function createPerformanceRecorder(
 
     const payload = {
       contract: "vectoplan-editor-performance-capture.v1",
+      renderCompilerVersion: RENDER_COMPILER_VERSION,
       startedAt: startedAtIso,
       stoppedAt: new Date().toISOString(),
       durationMs: rounded(stoppedAtMs - startedAtMs),

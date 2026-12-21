@@ -1517,7 +1517,11 @@ def _build_library_route_hints_from_config() -> dict[str, str]:
 
 
 def _build_library_config_from_config() -> dict[str, Any]:
+    from src.inventory.user_inventory import get_creative_inventory_public_url, get_user_inventory_public_url
+
     route_hints = _build_library_route_hints_from_config()
+    creative_url = get_creative_inventory_public_url(current_app.config)
+    user_url = get_user_inventory_public_url(current_app.config)
 
     return {
         "enabled": _coerce_bool(
@@ -1539,19 +1543,19 @@ def _build_library_config_from_config() -> dict[str, Any]:
         "browserBaseUrl": route_hints["browserBaseUrl"],
         "creativeInventoryUrl": _coerce_text(
             _resolve_first_config_value(
-                "http://127.0.0.1:5101/creative-inventar",
+                creative_url,
                 "VECTOPLAN_EDITOR_CREATIVE_INVENTORY_URL",
                 "VECTOPLAN_LIBRARY_CREATIVE_INVENTORY_URL",
             ),
-            "http://127.0.0.1:5101/creative-inventar",
+            creative_url,
         ),
         "userInventoryUrl": _coerce_text(
             _resolve_first_config_value(
-                "http://127.0.0.1:5101/user-inventar",
+                user_url,
                 "VECTOPLAN_EDITOR_USER_INVENTORY_URL",
                 "VECTOPLAN_LIBRARY_USER_INVENTORY_URL",
             ),
-            "http://127.0.0.1:5101/user-inventar",
+            user_url,
         ),
         "inventoryRoute": route_hints["inventory"],
         "routeHints": route_hints,

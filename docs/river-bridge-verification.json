@@ -1,0 +1,26 @@
+{
+  "date": "2026-09-18",
+  "scope": "Isolated real Berlin DGM/WFS patch, not the authenticated complete project",
+  "terrainChunks": 264,
+  "terrainVersion": 6,
+  "renderCompilerVersion": 8,
+  "riverGeometryVersion": "river-corridor.v2",
+  "terrainBounds": [-384, -224, -192, -48],
+  "overlayBounds": [-384, -224, -208, -48],
+  "camera": {"position": [-253, 35, -56], "target": [-292, -2, -130], "fov": 55},
+  "viewport": [700, 500],
+  "pixelRatio": 1,
+  "browser": "Chrome 153 / Codex in-app browser on Windows",
+  "gpu": "NVIDIA GeForce RTX 3070 / ANGLE D3D11",
+  "measurement": "Stationary warm presentation, 15 seconds each, first second excluded; identical terrain, OSM, camera and quality; only the measured view rendered",
+  "before": {"frames": 1051, "meanFrameMs": 13.33577545, "p95FrameMs": 13.4, "p99FrameMs": 13.5, "maxFrameMs": 16.8, "triangles": 189029, "drawCalls": 1065, "initialOverlayMs": 51.3},
+  "after": {"frames": 1051, "meanFrameMs": 13.33568030, "p95FrameMs": 13.4, "p99FrameMs": 13.5, "maxFrameMs": 14.5, "triangles": 188625, "drawCalls": 1066, "initialOverlayMs": 54.2, "bridgeDecks": 2},
+  "limits": [
+    "Both views reached approximately 75 FPS; no FPS speedup is claimed.",
+    "GPU execution time was not independently measured.",
+    "This does not replace complete-project cold/warm camera trips or interactive editing benchmarks.",
+    "Bridge candidates, widths and deck elevations are estimates, not survey or hydraulic data.",
+    "The two decks follow separate nearby road axes; they may belong to one physical bridge.",
+    "The unchanged v8 compiler closure was verified by npm run check; this change uses the existing cooperative overlay builder."
+  ]
+}
