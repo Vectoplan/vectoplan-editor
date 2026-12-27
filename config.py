@@ -200,6 +200,7 @@ _DEFAULT_EDITOR_INVENTORY_SCROLL_WRAP: Final[bool] = True
 # -----------------------------------------------------------------------------
 
 _DEFAULT_CAD_SERVICE_INTERNAL_BASE_URL: Final[str] = "http://vectoplan-cad:5000"
+_DEFAULT_AUTOMATIC_PLAN_INTERNAL_URL: Final[str] = "http://vectoplan-automatic-plan:5000"
 _DEFAULT_CAD_AUTOMATION_REQUEST_TIMEOUT_SECONDS: Final[float] = 30.0
 
 # -----------------------------------------------------------------------------
@@ -1610,6 +1611,14 @@ class BaseConfig:
             _DEFAULT_CAD_SERVICE_INTERNAL_BASE_URL,
         ),
         _DEFAULT_CAD_SERVICE_INTERNAL_BASE_URL,
+    )
+
+    VECTOPLAN_EDITOR_AUTOMATIC_PLAN_INTERNAL_URL = _normalize_url(
+        _read_first_str_env(
+            ("VECTOPLAN_EDITOR_AUTOMATIC_PLAN_INTERNAL_URL",),
+            _DEFAULT_AUTOMATIC_PLAN_INTERNAL_URL,
+        ),
+        _DEFAULT_AUTOMATIC_PLAN_INTERNAL_URL,
     )
 
     VECTOPLAN_EDITOR_CAD_AUTOMATION_TIMEOUT_SECONDS = _read_first_float_env(

@@ -1,0 +1,30 @@
+.vc-curve{font-size:13px;font-variant-numeric:tabular-nums}
+.vc-top{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.vc-top span{flex:1;color:#405974}
+.vc-top [data-apply]:enabled{background:#086a76;color:white;border-color:#086a76}
+.vc-products,.vc-cols,.vc-settings,.vc-metrics{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.vc-products{margin:14px 0}
+.vc-products button{text-align:left;padding:10px 12px;color:#213b55}
+.vc-products small{margin-top:4px;font-weight:500}
+.vc-products [aria-pressed=true]{background:#e8f6f6;border-color:#037578;box-shadow:inset 3px 0 #037578}
+.vc-cols{grid-template-columns:minmax(0,1.56fr) minmax(0,1fr);gap:20px}
+.vc-curve svg{display:block;width:100%;background:#f3f7fa;border-radius:10px}
+.vc-curve [data-bay],.vc-curve [data-court]{cursor:pointer}
+.vc-curve [data-bay]:hover,.vc-curve [data-court]:hover ellipse{fill:#208485}
+.vc-curve h3{margin:0 0 6px;font-size:17px}
+.vc-desc,.vc-note,.vc-warning{color:#3f5b71;line-height:1.55}
+.vc-curve a{display:inline-block;color:#006e6e;margin:5px 0}
+.vc-curve select,.vc-curve input:not([type=checkbox]){min-width:0;width:100%;font:inherit;color:#163753;border:1px solid #bbcfdf;border-radius:6px;padding:7px;background:white}
+.vc-top select{width:auto}
+.vc-settings{grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0 14px}
+.vc-settings label{display:grid;gap:4px;font-weight:600}
+.vc-settings input:disabled{opacity:.55}
+.vc-screen{display:flex;align-items:center;gap:5px}
+.vc-note,.vc-warning{margin-top:10px}
+.vc-warning{padding:9px 10px;border-radius:6px;background:#edf4f6}
+.vc-warning[data-blocked=true]{background:#fff0d6;color:#894015}
+.vc-curve [data-fix]{margin-top:6px}
+.vc-metrics{margin-top:10px;gap:6px;font-size:12px;color:#405c6e}
+.vc-metrics div{padding:8px 10px;background:#eef5f5;border-radius:6px}
+.vc-metrics b{display:block;color:#125860;font-size:15px;margin-top:3px}
+@media(max-width:800px){.vc-cols{grid-template-columns:1fr}.vc-products{grid-template-columns:1fr}.vc-metrics{grid-template-columns:1fr 1fr}}

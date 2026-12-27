@@ -1,6 +1,7 @@
 import { createSceneQuery, setExactPresentationRequired, requiresExactPresentation, setPresentationMaterial } from '../src/frontend/scene/query_scene';
 import { planningBuildingIdentityAtRay } from '../src/frontend/world_edit/systems/line_brush/building_discovery';
 import test from 'node:test';
+import { normalizeMaterialAppearance } from '../src/frontend/render/material_appearance_registry';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import * as THREE from 'three';
@@ -36,6 +37,24 @@ function fixture() {
       source: 'snapshot', snapshotId: 'one', chunkRevision: 1, chunkVersion: 'v1', loadedAt: 'today', raw: { metadata: {} } },
       refs, roofs: [], revision: 'one' } } as any;
 }
+
+test('library icon keys never resolve as texture requests', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true, value: { location: { href: 'https://editor.test/editor' } },
+  });
+  try {
+    for (const kind of ['library', 'color', 'text']) {
+      const material = normalizeMaterialAppearance({ icon: { kind, value: 'vplib-system-terrain' } });
+      assert.ok(!material?.textureUrl);
+    }
+    const asset = normalizeMaterialAppearance({ icon: { kind: 'asset-url', value: '/wood.png' } });
+    assert.equal(asset?.textureUrl, 'https://editor.test/wood.png');
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'window', descriptor);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
 
 test('CAD basement wall survives production filtering and transport with millimetre dimensions', async () => {
   const request = fixture();

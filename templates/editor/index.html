@@ -756,11 +756,55 @@
     {% for css_href in assets_value.css|default([], true) %}
       <link rel="stylesheet" href="{{ css_href }}">
     {% endfor %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='drafting.css') }}?v=quartier2">
-    <script defer src="{{ url_for('static', filename='drafting.js') }}?v=stairs2"></script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='automatic_plan.css') }}?v=werk15">
-    <script defer src="{{ url_for('static', filename='mass_plan.js') }}?v=joint20"></script>
-    <script defer src="{{ url_for('static', filename='automatic_plan.js') }}?v=joint20"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='drafting.css') }}?v=modelui33">
+    <script defer src="{{ url_for('static', filename='design_recipes.js') }}?v=modelui34"></script>
+    <script defer src="{{ url_for('static', filename='feature_model.js') }}?v=frames5"></script>
+    <script defer src="{{ url_for('static', filename='site_dialog.js') }}?v=modelui34"></script>
+    <script defer src="{{ url_for('static', filename='district/measurement.js') }}?v=modelui33"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/preview.css') }}?v=facade1">
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/comparison.css') }}?v=modelui31">
+    <script defer src="{{ url_for('static', filename='facade/scene.js') }}?v=facade5"></script>
+    <script defer src="{{ url_for('static', filename='facade/sections.js') }}?v=facade4"></script>
+    <script defer src="{{ url_for('static', filename='facade/connections.js') }}?v=facade5"></script>
+    <script defer src="{{ url_for('static', filename='facade/assembly.js') }}?v=facade5"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/housing.css') }}?v=facade6">
+    <script defer src="{{ url_for('static', filename='facade/housing.js') }}?v=modelui33"></script>
+    <script defer src="{{ url_for('static', filename='facade/housing_view.js') }}?v=facade13b"></script>
+    <script defer src="{{ url_for('static', filename='facade/edits.js') }}?v=building06"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/hall.css') }}?v=facade7b">
+    <script defer src="{{ url_for('static', filename='facade/hall.js') }}?v=facade7b"></script>
+    <script defer src="{{ url_for('static', filename='facade/hall_view.js') }}?v=facade13c"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/tower.css') }}?v=facade8">
+    <script defer src="{{ url_for('static', filename='facade/tower.js') }}?v=facade10"></script>
+    <script defer src="{{ url_for('static', filename='facade/tower_view.js') }}?v=facade13b"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/shells.css') }}?v=facade9">
+    <script defer src="{{ url_for('static', filename='facade/shells.js') }}?v=facade9"></script>
+    <script defer src="{{ url_for('static', filename='facade/shell_view.js') }}?v=facade13b"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/curves.css') }}?v=facade10">
+    <script defer src="{{ url_for('static', filename='facade/curves.js') }}?v=facade13b"></script>
+    <script defer src="{{ url_for('static', filename='facade/curve_view.js') }}?v=facade13b"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/special.css') }}?v=facade11">
+    <script defer src="{{ url_for('static', filename='facade/special.js') }}?v=facade11"></script>
+    <script defer src="{{ url_for('static', filename='facade/special_cases.js') }}?v=facade11"></script>
+    <script defer src="{{ url_for('static', filename='facade/special_view.js') }}?v=facade13b"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/active.css') }}?v=facade12">
+    <script defer src="{{ url_for('static', filename='facade/active.js') }}?v=facade12"></script>
+    <script defer src="{{ url_for('static', filename='facade/active_geometry.js') }}?v=facade12"></script>
+    <script defer src="{{ url_for('static', filename='facade/active_view.js') }}?v=facade12"></script>
+    <script defer src="{{ url_for('static', filename='facade/project.js') }}?v=modelui31"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='facade/balance.css') }}?v=facade13b">
+    <script defer src="{{ url_for('static', filename='facade/balance.js') }}?v=facade13b"></script>
+    <script defer src="{{ url_for('static', filename='facade/inventory.js') }}?v=facade13c"></script>
+    <script defer src="{{ url_for('static', filename='facade/comparison.js') }}?v=modelui30"></script>
+    <script defer src="{{ url_for('static', filename='facade/preview.js') }}?v=modelui30"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='district/dialog.css') }}?v=district1">
+    <script defer src="{{ url_for('static', filename='district/preview.js') }}?v=district1"></script>
+    <script defer src="{{ url_for('static', filename='district/dialog.js') }}?v=district1"></script>
+    <script defer src="{{ url_for('static', filename='drafting.js') }}?v=modelui34"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='automatic_plan.css') }}?v=placement1">
+    <script defer src="{{ url_for('static', filename='vendor/polygon-clipping-0.15.7.umd.min.js') }}?v=detail1"></script>
+    <script defer src="{{ url_for('static', filename='mass_plan.js') }}?v=parts7"></script>
+    <script defer src="{{ url_for('static', filename='automatic_plan.js') }}?v=modelui33"></script>
     <script defer src="{{ url_for('static', filename='plan_sheets.js') }}?v=joint20"></script>
     <script defer src="{{ url_for('static', filename='roof_assembly.js') }}?v=fenster2"></script>
   </head>
