@@ -1,0 +1,6 @@
+*.sh text eol=lf
+# Keep the served bytes consistent with the precompressed Vite output.
+static/editor/**/*.js text eol=lf
+static/editor/**/*.css text eol=lf
+static/editor/manifest.json text eol=lf
+static/editor/**/*.gz -text

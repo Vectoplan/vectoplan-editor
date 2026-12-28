@@ -1,5 +1,5 @@
 /** Versioned, transferable geometry. No live Three.js objects cross this boundary. */
-export const RENDER_COMPILER_VERSION = 'vectoplan-render-artifact.v11';
+export const RENDER_COMPILER_VERSION = 'vectoplan-render-artifact.v12';
 export type GeometryArray = Float32Array | Float64Array | Uint32Array | Uint16Array | Uint8Array | Int32Array;
 export interface RenderGeometry {
   attributes: Record<string, { array: GeometryArray; itemSize: number; normalized: boolean }>;

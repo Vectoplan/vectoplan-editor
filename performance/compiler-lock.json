@@ -1,6 +1,6 @@
 {
-  "compilerVersion": "vectoplan-render-artifact.v11",
-  "sha256": "82a8fb38f8aed748baf76cef11ea455eda05762f7406389e451c091e36b72fc8",
+  "compilerVersion": "vectoplan-render-artifact.v12",
+  "sha256": "72c3c197e89091e940a03979f4008ecd649ab416cae5f409b73de3a8a127ae4f",
   "files": [
     "src/frontend/api/editor_inventory_models.ts",
     "src/frontend/contracts/editor_inventory_contract.ts",

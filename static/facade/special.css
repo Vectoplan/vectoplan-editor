@@ -1,0 +1,36 @@
+.vs-special{font-size:13px;font-variant-numeric:tabular-nums}
+.vs-bar,.vs-head,.vs-focus,.vs-file,.vs-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.vs-bar span,.vs-head b,.vs-focus span,.vs-file label{flex:1}
+.vs-bar span{color:#4b6176;min-width:160px}
+.vs-bar [data-error=true]{color:#a0391a}
+.vs-bar [data-apply]:enabled{background:#086a76;color:white;border-color:#086a76}
+.vs-special select,.vs-special input{min-width:0;max-width:100%;width:100%;font:inherit;color:#163753;border:1px solid #bbcfdf;border-radius:6px;padding:7px;background:white}
+.vs-bar select,.vs-focus select{width:auto;max-width:225px}
+.vs-product,.vs-main,.vs-grid,.vs-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.vs-product{grid-template-columns:repeat(5,minmax(0,1fr));margin:14px 0}
+.vs-product button{padding:10px 12px;text-align:left;color:#213b55}
+.vs-product button[aria-pressed=true]{background:#e8f6f6;border-color:#037578;box-shadow:inset 3px 0 #037578}
+.vs-product small{font-weight:500;line-height:1.35;margin-top:3px}
+.vs-main{grid-template-columns:minmax(0,1.58fr) minmax(0,1fr);gap:20px;margin-top:12px}
+.vs-picture{background:#f2f6fa;border-radius:10px;padding:10px 14px}
+.vs-picture svg{display:block;width:100%}
+.vs-head b{overflow-wrap:anywhere}
+.vs-picture [data-cell]{cursor:pointer}
+.vs-picture [data-cell]:hover polygon:first-of-type{fill:#4eadad}
+.vs-focus span{text-align:right;font-size:12px}
+.vs-main h3{margin:0 0 6px;font-size:17px}
+.vs-detail,.vs-focus,.vs-check{line-height:1.55;color:#425870}
+.vs-side a{display:inline-block;color:#006e6e;margin:7px 0}
+.vs-grid,.vs-file{margin:10px 0 8px}
+.vs-special label{display:grid;gap:5px;font-weight:600}
+.vs-special input:disabled,.vs-special select:disabled{opacity:.62}
+.vs-file{align-items:flex-end}
+.vs-side small{font-weight:500;line-height:1.5;overflow-wrap:anywhere}
+.vs-legend span{border-left:6px solid;padding:5px 8px;background:#eff4f7}
+.vs-legend:not(:empty){margin-top:16px}
+.vs-check{margin:12px 0 8px;padding:9px 10px;border-radius:6px;background:#edf4f6}
+.vs-check[data-blocked=true]{background:#fff0d6;color:#894015}
+.vs-metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:10px;font-size:12px;color:#405c6e}
+.vs-metrics div{padding:8px 10px;background:#eef5f5;border-radius:6px}
+.vs-metrics b{display:block;color:#125860;font-size:15px;margin-top:3px}
+@media(max-width:800px){.vs-main{grid-template-columns:1fr}.vs-product{grid-template-columns:1fr 1fr}.vs-metrics{grid-template-columns:1fr 1fr}}

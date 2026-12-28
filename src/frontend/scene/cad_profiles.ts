@@ -110,7 +110,61 @@ function section(m,y){
   return paths;
 }
 const M={normal,vertices,validate,footprint,bounds,triangles,section,unit,mul,sub,add,cross};
-const roles={body:"Körper",wall:"Außenwand",window:"Fenster",column:"Stütze / Säule",slab:"Decke",roof:"Dach",road:"Straße",area:"Fläche",building:"Gebäude",path:"Weg"};
+const CadArray=(()=>{
+const labels={count:"Anzahl",spacing:"Achsabstand",span:"Gesamtmaß",radius:"Radius",sweep:"Winkel",
+  yaw:"Drehung",tilt:"Neigung",gap:"Abstand",dx:"Versatz X",dy:"Versatz Y",dz:"Versatz Z",
+  bend:"Auslenkung",width:"Breite",height:"Höhe",length:"Länge",offset:"Versatz",angle:"Winkel",run:"Pfadlänge"};
+const limits={count:[2,100],spacing:[1,100000],span:[1,1000000],radius:[1,100000],sweep:[.1,360],
+  yaw:[-180,180],tilt:[-90,90],gap:[-100000,100000],dx:[-100000,100000],dy:[-100000,100000],
+  dz:[-100000,100000],bend:[-100000,100000],width:[1,100000],height:[1,120000],length:[1,100000],
+  offset:[-100000,100000],angle:[-180,180],run:[1,1000000]};
+const angles=["sweep","yaw","tilt","angle"],keys=["width","height","length"];
+const options={op:["linear","radial","path","mirror","duplicate"],axis:["x","y","z","free"],
+  curve:["arc","wave","elbow","custom"],plane:["yz","xz","xy","free"],lock:["span","spacing"]};
+function check(ok,msg){if(!ok)throw Error(msg)}
+function number(k,n){
+  const [a,b]=limits[k];
+  check(Number.isFinite(n)&&n>=a&&n<=b&&(k!=="count"||Number.isInteger(n)),k==="count"?
+    "Eine ganze Anzahl von 2 bis 100 wählen.":labels[k]+" außerhalb des zulässigen Bereichs.");
+  return n;
+}
+const handed=f=>dot(cross(f[0],f[1]),f[2]);
+function defaults(src){
+  const w=src.size[0],step=Math.min(100000,Math.max(800,Math.ceil(w/100)*100+200));
+  const run=Math.min(1000000,Math.max(step,Math.ceil((w+src.size[2]*.12+80)/100)*100)*7);
+  const r=Math.max(2900,Math.ceil(src.size[2]/2+step*1.35));
+  return {op:"linear",count:8,spacing:step,span:step*7,lock:"spacing",axis:"x",angle:25,
+    radius:Math.min(r,100000),sweep:360,orient:true,curve:"arc",run,bend:Math.round(run*3/14),
+    plane:"yz",yaw:0,tilt:0,gap:Math.min(100000,Math.max(2650,step)),keep:true,
+    dx:Math.min(100000,Math.max(2400,step)),dy:0,dz:0,linked:true};
+}
+function layout(s){
+  const config:Record<string,any>={};
+  for(const k of Object.keys(defaults({size:[0,0,0]}))){
+    if(options[k])check(options[k].includes(s[k]),"Werkzeugoption prüfen.");
+    else if(limits[k])number(k,s[k]);
+    else check(typeof s[k]==="boolean","Option prüfen.");
+    config[k]=s[k];
+  }
+  if(s.curve==="custom"){
+    check(Array.isArray(s.route)&&s.route.length>=2&&s.route.length<=512&&s.route.every(p=>
+      Array.isArray(p)&&p.length===3&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<=1e7)),"Pfad prüfen.");
+    config.route=s.route;
+  }
+  return config;
+}
+function readMember(m){
+  check(typeof m?.group==="string"&&/^[a-z0-9_.:-]{1,180}$/i.test(m.group)&&
+    Number.isInteger(m.index)&&m.index>=0&&m.index<100&&typeof m.linked==="boolean"&&
+    Array.isArray(m.frame)&&m.frame.length===3&&m.frame.every(v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&
+      Math.abs(len(v)-1)<1e-5)&&Math.abs(Math.abs(handed(m.frame))-1)<1e-6,"Ungültige Instanzverknüpfung.");
+  const result:{group:string,index:number,linked:boolean,frame:number[][],layout?:ReturnType<typeof layout>}={group:m.group,index:m.index,linked:m.linked,frame:m.frame};
+  if(m.index===0&&m.layout)result.layout=layout(m.layout);
+  return result;
+}
+return {readMember};
+})();
+const roles={body:"Körper",wall:"Außenwand",window:"Fenster",column:"Stütze / Säule",beam:"Träger / Verband",slab:"Decke",roof:"Dach",road:"Straße",area:"Fläche",building:"Gebäude",path:"Weg"};
 const palette={
   generic:"#d4d7db",brick:"#b56146",masonry_brick:"#bd7857",concrete:"#aba9a4",
   reinforced_concrete:"#919595",lightweight_concrete:"#c3c0b9",steel:"#708194",
@@ -251,13 +305,35 @@ const defaults={design:"box",width_mm:2000,depth_mm:2000,height_mm:2000,radius_m
   sides:64,shear_x_mm:0,shear_z_mm:0,twist_deg:0,
   top_pct:100,slope_mm:0,preview_base_mm:0,material_ref:"concrete",preview_color:palette.concrete};
 const contract="vectoplan-cad-pattern/1";
+// The program and zone describe the actual use. The second value is
+// the existing room layout family understood by both drawing clients.
+const programs={
+  house:{label:"Haus",zones:{living:["Wohnbereich","residential"],garage:["Garage","industrial"],services:["Nebenräume","office"]}},
+  conservatory:{label:"Wintergarten",zones:{garden:["Wintergarten","industrial"],passage:["Verbindungsgang","industrial"],services:["Nebenräume","office"]}},
+  residential:{label:"Wohngebäude",zones:{apartments:["Wohnungen","residential"],communal:["Gemeinschaftsraum","industrial"],services:["Nebenräume","office"]}},
+  office:{label:"Bürogebäude",zones:{offices:["Bürotrakt","office"],meeting:["Konferenzbereich","office"],lobby:["Empfangshalle","industrial"]}},
+  school:{label:"Schule",zones:{classrooms:["Klassenräume","office"],aula:["Aula","industrial"],gym:["Sporthalle","industrial"],canteen:["Mensa","industrial"],staff:["Lehrerzimmer","office"],labs:["Fachräume","office"]}},
+  university:{label:"Universität",zones:{seminars:["Seminarräume","office"],lecture:["Hörsaal","industrial"],library:["Bibliothek","office"],labs:["Labore","office"],canteen:["Mensa","industrial"]}},
+  stadium:{label:"Stadion",zones:{stand:["Tribüne","office"],concourse:["Umlauf","office"],lounge:["Logen","office"],locker:["Umkleiden","office"],arena:["Arena","industrial"]}},
+  tower:{label:"Hochhaus",zones:{offices:["Bürogeschosse","office"],apartments:["Wohngeschosse","residential"],lobby:["Lobby","industrial"],plant:["Technik","office"]}},
+  industrial:{label:"Gewerbehalle",zones:{production:["Produktion","industrial"],warehouse:["Lagerhalle","industrial"],workshop:["Werkstatt","industrial"],offices:["Bürotrakt","office"]}},
+  culture:{label:"Kulturgebäude",zones:{auditorium:["Veranstaltungssaal","industrial"],gallery:["Ausstellung","industrial"],backstage:["Backstage","office"]}},
+  hotel:{label:"Hotel",zones:{rooms:["Zimmertrakt","residential"],lobby:["Lobby","industrial"],restaurant:["Restaurant","industrial"]}},
+  clinic:{label:"Krankenhaus",zones:{ward:["Bettenstation","residential"],treatment:["Behandlung","office"],staff:["Verwaltung","office"]}},
+  retail:{label:"Handel",zones:{shop:["Verkaufsfläche","industrial"],warehouse:["Warenlager","industrial"],staff:["Verwaltung","office"]}},
+  sports:{label:"Sportzentrum",zones:{gym:["Sporthalle","industrial"],pool:["Schwimmhalle","industrial"],locker:["Umkleiden","office"]}}
+};
+for(const entry of Object.values(programs)){
+  Object.assign(entry.zones,{elevator:["Aufzugsschacht","office"]});
+  if(!Object.hasOwn(entry.zones,"lobby"))Object.assign(entry.zones,{lobby:["Eingangshalle","industrial"]});
+}
 function readPattern(data,worldCoordinates=false){
   if(data?.format!==contract||data.unit!=="mm"||!Array.isArray(data.bodies)||!data.bodies.length||data.bodies.length>500)throw Error();
   return data.bodies.map(item=>{
     const p:Record<string,any>={};
     const pair=v=>Array.isArray(v)&&v.length===2&&v.every(n=>Number.isFinite(n)&&Math.abs(n)<=(worldCoordinates?1e10:1000000));
     if(!pair(item.center_mm)||!["box","cylinder"].includes(item.design))throw Error();
-    for(const [key,min,max] of <[string,number,number][]>[["width_mm",10,100000],["depth_mm",10,100000],["height_mm",item.mesh_mm?0:100,item.mesh_mm||item.storeys?120000:20000],
+    for(const [key,min,max] of <[string,number,number][]>[["width_mm",10,100000],["depth_mm",10,100000],["height_mm",item.mesh_mm?0:100,item.mesh_mm||item.storeys||(item.design==="box"&&(item.role||"body")==="body")?120000:20000],
       ["radius_mm",0,50000],["turn_deg",-360,360],["top_pct",5,100],["slope_mm",-20000,20000],["preview_base_mm",-20000,100000]]){
       if(!Number.isFinite(item[key])||item[key]<min||item[key]>max)throw Error();
       p[key]=item[key];
@@ -282,9 +358,20 @@ function readPattern(data,worldCoordinates=false){
     }
     if(item.storeys){
       const {count,rise,kind}=item.storeys;
-      if(!Number.isInteger(count)||count<1||count>120||!Number.isFinite(rise)||rise<100||rise>20000||
+      if(!Number.isInteger(count)||count<1||count>120||!Number.isFinite(rise)||rise<100||
+        rise>(item.mass?.openFrame===true&&item.mesh_mm?120000/count:20000)||
         !["standard","residential","office","industrial"].includes(kind))throw Error();
       p.storeys={count,rise,kind};
+      const {floorBuildUps,baseThicknessMm}=item.storeys;
+      if(worldCoordinates&&floorBuildUps!=null){
+        if(!Array.isArray(floorBuildUps)||floorBuildUps.length>120||
+          !floorBuildUps.every(v=>v===null||Number.isFinite(v)&&v>=0&&v<=1000))throw Error();
+        p.storeys.floorBuildUps=floorBuildUps.slice();
+      }
+      if(worldCoordinates&&baseThicknessMm!=null){
+        if(!Number.isFinite(baseThicknessMm)||baseThicknessMm<20||baseThicknessMm>5000)throw Error();
+        p.storeys.baseThicknessMm=baseThicknessMm;
+      }
       const ids=item.storeys.levelIds;
       if(worldCoordinates&&Array.isArray(ids)&&ids.length===count&&new Set(ids).size===count&&
          ids.every(v=>typeof v==="string"&&v.length>0&&v.length<=180))p.storeys.levelIds=ids.slice();
@@ -338,12 +425,29 @@ function readPattern(data,worldCoordinates=false){
     }
     if(item.role!=null&&!Object.hasOwn(roles,item.role))throw Error();
     p.role=item.role||"body";
+    if(item.feature!=null){
+      const f=item.feature;
+      const key=v=>typeof v==="string"&&/^[a-zA-Z0-9_-]{1,60}$/.test(v);
+      const point=v=>Array.isArray(v)&&v.length===3&&v.every(n=>Number.isFinite(n)&&Math.abs(n)<1e10);
+      if(f.version!==1||!key(f.key)||!key(f.zone)||!key(f.scope)||!Number.isSafeInteger(f.revision)||f.revision<1||
+        (f.recipe&&(f.recipe.version!==1||JSON.stringify(f.recipe).length>65536))||
+        (f.member&&(!point(f.member.a)||!point(f.member.b)||!Number.isFinite(f.member.width)||!Number.isFinite(f.member.depth)))||
+        (f.dependencies&&(!Array.isArray(f.dependencies)||!f.dependencies.every(key))))throw Error("Unbekannte Entwurfsversion oder ungültiges Bauteil.");
+      if(f.baseStorey!=null||f.offsetMm!=null){
+        if(typeof f.baseStorey!=="string"||!f.baseStorey.length||f.baseStorey.length>180||
+           !Number.isFinite(f.offsetMm)||f.offsetMm<=0||f.offsetMm>120000)throw Error("Ungültiger Geschossbezug.");
+      }
+      p.feature=JSON.parse(JSON.stringify(f));
+    }
     p.building_outline=item.building_outline===true;
     if(item.mesh_mm){
       const {vertices,faces}=M.validate(item.mesh_mm);
       // Restore drafts with harmless floating point noise at local Y = 0.
       for(const v of vertices)if(v[1]<0&&v[1]>-1e-6)v[1]=0;
-      if(vertices.some(([x,y,z])=>!pair([x,z])||y<0||y>120000)||M.footprint(item.mesh_mm).length<3)throw Error();
+      // A single face drawn on a facade projects to a line in the plan.
+      const verticalArea=item.role==="area"&&faces.length===1&&faces[0].length===vertices.length&&
+        Math.abs(M.normal(M.vertices(item.mesh_mm,faces[0]))[1])<1e-8;
+      if(vertices.some(([x,y,z])=>!pair([x,z])||y<0||y>120000)||!verticalArea&&M.footprint(item.mesh_mm).length<3)throw Error();
       p.mesh_mm={vertices,faces};
       if(item.glass_faces!=null){
         if(!Array.isArray(item.glass_faces)||item.glass_faces.length>faces.length||
@@ -353,10 +457,29 @@ function readPattern(data,worldCoordinates=false){
       if(item.mass!=null){
         const {usage,construction,wall,grid,skeleton,interior,edge}=item.mass;
         if(!p.storeys||p.role!=="building"||!["residential","industrial","office"].includes(usage)||
-           !["masonry","steel","timber"].includes(construction)||!Number.isFinite(wall)||wall<80||wall>650||
+           !["masonry","steel","timber","concrete"].includes(construction)||!Number.isFinite(wall)||wall<80||wall>650||
            !Number.isFinite(grid)||grid<2500||grid>15000||!["inside","outside"].includes(edge)||
            p.storeys.count*faces.length>120000)throw Error();
         p.mass={usage,construction,wall,grid,edge,skeleton:skeleton===true,interior:interior===true};
+        const {program,zone,openFrame,clearSpan,noFrame}=item.mass;
+        const {zoneProgram=program}=item.mass;
+        if(program!==undefined||zone!==undefined||zoneProgram!==undefined){
+          if(typeof program!=="string"||typeof zone!=="string"||!Object.hasOwn(programs,program)||
+             typeof zoneProgram!=="string"||!Object.hasOwn(programs,zoneProgram)||
+             !Object.hasOwn(programs[zoneProgram].zones,zone)||programs[zoneProgram].zones[zone][1]!==usage)throw Error();
+          Object.assign(p.mass,{program,zone});
+          // A wing may keep a specialist role after changing the whole building's use.
+          if(zoneProgram!==program)p.mass.zoneProgram=zoneProgram;
+        }
+        if(clearSpan===true||noFrame===true){
+          if(openFrame!==true||clearSpan===true&&noFrame===true)throw Error();
+          if(clearSpan===true)p.mass.clearSpan=true;
+          if(noFrame===true)p.mass.noFrame=true;
+        }
+        if(openFrame===true){
+          if(p.mass.skeleton===(noFrame===true)||interior)throw Error();
+          p.mass.openFrame=true;
+        }
         const {hatches,annotations,openings,partitions}=item.mass;
         if(item.mass.partSettings){
           const entries=Object.entries(item.mass.partSettings);
@@ -412,6 +535,13 @@ function readPattern(data,worldCoordinates=false){
       }
       if(Math.abs(M.bounds(vertices)[1][1]-p.height_mm)>.01)throw Error();
     }
+    // Only a draft may refer to other objects by ID. Clipboard and pattern
+    // imports always receive independent identities.
+    if(worldCoordinates&&item.array_member){
+      if(!CadArray)throw Error("Instanzleser fehlt.");
+      p.array_member=CadArray.readMember(item.array_member);
+    }
+    if(worldCoordinates&&item.automatic&&!p.automatic)throw Error("Ungültiger Grundriss.");
     if(!p.mesh_mm&&Math.abs(p.slope_mm)>=p.height_mm || p.radius_mm>Math.min(p.width_mm,p.depth_mm)/2)throw Error();
     if(item.free_points_mm){
       if(!validRing(item.free_points_mm,p.role==="road"&&!!p.path_mm)||!item.free_points_mm.every(pair))throw Error();

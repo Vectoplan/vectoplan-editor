@@ -1,0 +1,64 @@
+.fx-link [data-balance]{background:#e5f1fb;border-color:#94bcd5}
+.fi-inventory{box-sizing:border-box;width:min(1050px,96vw);max-height:92dvh;border:1px solid #cbdae3;border-radius:14px;background:white;color:#1b344a;font:14px/1.45 system-ui,sans-serif;padding:18px 22px;overscroll-behavior:contain;box-shadow:0 12px 64px #162b4040}
+.fi-inventory::backdrop{background:#102d4766}
+.fi-inventory header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.fi-inventory h2{margin:0;font:650 21px/1.4 system-ui,sans-serif}
+.fi-inventory button{cursor:pointer;background:#fff;color:#164e70;border:1px solid #adc6d6;padding:6px 12px;font:inherit;border-radius:6px}
+.fi-inventory button:hover{background:#e7f2f7}
+.fi-inventory button:disabled{opacity:.5;cursor:default}
+.fi-inventory .fb-detail[hidden]{display:none}
+.fi-inventory .fb-cards>div{display:flex;align-items:flex-start;flex-direction:column;gap:4px;padding:12px}
+.fi-inventory .fb-cards>div>span{font-size:15px;line-height:32px;font-weight:600}
+.fi-inventory .fb-cards select{width:100%}
+.fi-inventory .fb-cards button{margin-top:auto;color:var(--fb-hue)}
+.fi-inventory .fb-cards small{overflow-wrap:anywhere}
+.fi-inventory .fb-board output{padding:5px 0}
+.fi-inventory .fi-goal{padding:9px 10px;background:#edf5f4;border-radius:6px;margin:12px 0;color:#155d56}
+.fi-inventory .fb-board input[type=number]{width:100px}
+.fi-inventory .fb-trace small{overflow-wrap:anywhere}
+.fi-inventory .fb-review label{justify-content:space-between}
+.fi-inventory .fb-review input{max-width:70%}
+.fi-inventory .fb-review p{max-height:104px}
+.fi-inventory .fb-detail .fb-tools{margin:7px 0}
+.fi-inventory .fb-detail .fb-tools select{max-width:100%}
+.fi-inventory .fb-trace div{grid-template-columns:1fr 1fr auto}
+.fi-inventory .fb-trace div:last-child{grid-template-columns:auto 1fr auto;text-align:center}
+.fi-inventory .fb-trace b small{font-weight:400}
+.fi-inventory .fb-board .fb-cards b{font-size:14px}
+.fi-inventory .fb-cards>div>span,.fi-inventory .fb-cards select{min-height:33px}
+.vp-facade-view button[data-inventory]{background:#edf5fb;color:#204e68;border-color:#9bbbd0;white-space:nowrap}
+.fb-board{padding:10px 0;border-top:1px solid #d5e0e9;font-size:13px}
+.fb-board output,.fb-board small{display:block;color:#50697c;font-size:12px;margin:4px 0}
+.fb-tools,.fb-review label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fb-tools label{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.fb-board input,.fb-board select{font:inherit;color:#20415b;border:1px solid #bed0da;border-radius:6px;background:white;padding:6px;max-width:100%;min-width:0}
+.fb-board input[type=number]{width:64px}
+.vf-comparison .fb-board select{width:auto}
+.fb-measures strong{padding-left:8px}
+.fb-board [data-promote]{margin-left:auto;background:#116659;color:white}
+.fb-cards,.fb-detail,.fb-measures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.fb-cards>div{background:#f4f8fa;border-top:3px solid var(--fb-hue);border-radius:5px;padding:7px 12px}
+.fb-cards b{font-size:16px;color:var(--fb-hue)}
+.fb-bar{height:8px;display:flex;margin:8px 0;overflow:hidden;border-radius:5px}
+.fb-score{margin:8px 0;color:#204d60}
+.fb-measures{grid-template-columns:2fr repeat(3,1fr);gap:0}
+.fb-measures>*{border-bottom:1px solid #e1e9ee;padding:3px 8px}
+.fb-measures b{text-align:right}
+.fb-measures b:nth-child(4n){background:#fcf7ed}
+.fb-measures b:nth-child(4n+3){background:#f2f8fc}
+.fb-detail{grid-template-columns:1.55fr 1fr;gap:18px;margin-top:12px}
+.fb-detail section{min-width:0}
+.fb-trace strong{display:block;margin:7px 0}
+.fb-trace div{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;border-top:1px solid #e1e9ee;padding:4px 0}
+.fb-trace b{text-align:right}
+.fb-review input{flex:1}
+.fb-review label{margin:5px 0}
+.fb-review a{display:inline-block;color:#0a6681;margin-right:10px}
+.fb-review p{max-height:80px;overflow:auto;margin:6px 0}
+@media(max-width:780px){
+  .fb-detail,.fb-cards{grid-template-columns:1fr}
+  .fb-measures{font-size:11px;grid-template-columns:1.55fr repeat(3,1fr)}
+  .fb-measures>*{padding:4px 2px;overflow-wrap:anywhere}
+  .fb-trace div{gap:4px;font-size:11px}
+  .fb-board [data-promote]{margin:0}
+}

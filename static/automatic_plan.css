@@ -13,13 +13,50 @@ body .ap .ap-form button:hover{background:#edf5ff;border-color:#94bafb}
 body .ap .ap-form button[aria-pressed=true]{color:#0856b7;border-color:#2875de;background:#eaf3ff}
 body .ap .ap-switch button[aria-pressed=true]{background:white;border-color:white;box-shadow:0 1px 5px #20447220}
 body .ap .ap-tabs small{display:block;margin-top:3px;font:400 13px/1.4 system-ui;color:inherit}
-body .ap .ap-map{display:grid;place-items:center;background:#f5f8fc;border-radius:8px;padding:10px;overflow:hidden}
+body .ap .ap-map{display:grid;grid-template-columns:minmax(0,1fr);place-items:center;background:#f5f8fc;border-radius:8px;padding:10px;overflow:hidden}
 body .ap .ap-map svg{display:block;width:100%;height:clamp(125px,22vh,240px)}
+body .ap .ap-fields>label.ap-place-toggle{justify-content:flex-start;cursor:pointer}
+body .ap .ap-fields .ap-place-toggle input{width:18px;min-height:18px;accent-color:#1266b4}
+body .ap :is(.ap-placement,.ap-placement-body){display:grid;grid-template-columns:minmax(0,1fr);gap:8px;overflow-wrap:anywhere}
+body .ap .ap-placement label{display:grid;min-width:0;gap:4px}
+body .ap .ap-placement svg{background:#edf3f7;width:100%;height:clamp(185px,32vh,390px);border-radius:8px}
+body .ap .ap-placement [data-furniture]{touch-action:none;cursor:grab}
+body .ap .ap-placement [data-furniture]:active{cursor:grabbing}
+body .ap .ap-placement-actions{display:flex;gap:6px;flex-wrap:wrap}
+body .ap .ap-placement-actions button{flex:1 1 98px;font-size:13px}
+body .ap .ap-placement-error{color:#982f16}
+body .ap .ap-placement-coords{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(88px,100%),1fr));gap:5px}
 body .ap .ap-sizes label{flex:1;display:grid;gap:4px;min-width:0}
 body .ap .ap-form :is(input,select){max-width:100%;width:100%;box-sizing:border-box;font:14px system-ui;min-width:0;color:#153b5c;border-radius:6px;background:white;border:1px solid #c9d8e8;min-height:34px;padding:4px 8px}
 body .ap .ap-fields>label{display:flex;align-items:center;justify-content:space-between;gap:10px}
 body .ap .ap-form label{font:500 14px/1.4 system-ui;color:#2d4967}
 body .ap .ap-fields select{width:63%}
+body .ap .ap-program{display:grid;min-width:0;gap:8px;overflow-wrap:anywhere}
+body .ap .ap-program label{display:grid;min-width:0;gap:3px;font-size:12px}
+body .ap .ap-program select{width:100%}
+body .ap .ap-program button{font-size:12px;padding:8px;min-height:34px}
+body .ap .ap-program :disabled{opacity:.65;cursor:default}
+body .ap .ap-program-row{display:flex;align-items:end;gap:6px;flex-wrap:wrap}
+body .ap .ap-program-row label{flex:2 1 124px}
+body .ap .ap-program-row button{flex:1 1 85px}
+body .ap .ap-program details{display:grid;min-width:0;gap:7px;border:1px solid #d5e0ed;background:#f8fafc;padding:0 10px;border-radius:7px}
+body .ap .ap-program details[open]{padding-bottom:10px}
+body .ap .ap-program summary{cursor:pointer;padding:9px 0;font-weight:600;line-height:1.45}
+body .ap .ap-program summary span:last-child{float:right;color:#135695;font-variant-numeric:tabular-nums}
+body .ap .ap-program-grid,body .ap .ap-program-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:7px}
+body .ap .ap-program-checks label{display:flex;align-items:center;gap:6px}
+body .ap .ap-program-checks input{width:16px;min-height:16px;height:16px}
+body .ap .ap-program-add,body .ap .ap-program-fit:not(:empty),body .ap .ap-program-total:not(:empty){display:grid;gap:6px;background:#edf5ff;border-radius:7px;padding:10px;min-width:0}
+body .ap .ap-program small{display:block;color:#385778;font-size:12px}
+body .ap .ap-program .ap-program-total{font-weight:600;color:#194368}
+body .ap .ap-study:not(:empty),body .ap .ap-study-item{display:grid;min-width:0;gap:6px;padding:8px;margin:6px 0;background:#fff;border:1px solid #d5e0ed;border-radius:6px}
+body .ap .ap-study svg{display:block;width:100%;height:192px}
+body .ap .ap-contour{display:grid;min-width:0;gap:7px;margin-top:8px}
+body .ap .ap-contour textarea{box-sizing:border-box;width:100%;min-width:0;resize:vertical;font:12px/1.5 monospace;border:1px solid #c9d8e8;color:#193450;border-radius:6px;padding:6px}
+body .ap .ap-study strong{font-variant-numeric:tabular-nums;color:#124d79}
+body .ap .ap-study .ap-study-alert{color:#8e480b;background:#ffefd6;padding:6px}
+body .ap .ap-program label.ap-study-check{display:flex;align-items:center;justify-content:space-between}
+body .ap .ap-program label.ap-study-check input{width:18px;height:18px;min-height:18px}
 body .ap-finishes button:before{content:"";display:block;height:46px;margin:0 4px 6px;border-radius:4px;background:#e5ddd0}
 body .ap-finishes [data-finish=panels]:before{background:linear-gradient(90deg,#ffffff70 1px,transparent 1px) 0 0/24px 100%,repeating-linear-gradient(#677c8e 0 1px,#95a7b3 1px 17px)}
 body .ap-finishes [data-finish=timber]:before{background:repeating-linear-gradient(90deg,#916240 0 1px,#b18560 1px 5px,#be9770 5px 10px)}

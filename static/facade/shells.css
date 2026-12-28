@@ -1,0 +1,33 @@
+.fx-top,.fx-link,.fx-title,.fx-refs{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.fx-top span{flex:1;color:#415f71}
+.fx-top select{max-width:145px}
+.fx-top button[data-apply]:enabled,.fx-shells button[aria-pressed=true]{color:white;background:#096964;border-color:#096964}
+.fx-link{margin:8px 0}
+.fx-link [data-shells]{color:#05685f;background:#edf8f7;border-color:#8fbfba}
+.fx-open .fc-content>:not(.fx-shells),.fx-open .fc-controls,.fx-open>.vf-note{display:none!important}
+.fx-bar,.fx-columns,.fx-settings,.fx-stats{display:grid;gap:8px}
+.fx-bar{grid-template-columns:1fr 1.5fr 1fr;border-block:1px solid #d5e0e9;padding:9px 0;margin:6px 0 12px}
+.fx-bar:has([hidden]){grid-template-columns:1.2fr 1fr}
+.fx-columns{grid-template-columns:1.3fr 1fr;gap:20px}
+.fx-columns>div,.fx-bar label,.fx-settings label{min-width:0}
+.fx-title{justify-content:space-between;margin:6px 0}
+.fx-title button{font-size:12px}
+.fx-shells svg{display:block;width:100%;border-radius:8px;background:#f1f6fa}
+.fx-shells [data-sector],.fx-shells [data-inner]{cursor:pointer}
+.fx-shells [data-sector]:hover,.fx-shells [data-inner]:hover{stroke:#f59315;stroke-width:3}
+.fx-shells h3{margin:0;color:#16384f;font:650 17px/1.35 system-ui}
+.fx-settings,.fx-stats{grid-template-columns:repeat(2,minmax(0,1fr));margin:9px 0}
+.fx-shells label{color:#315369;font:600 13px/1.65 system-ui}
+.fx-shells .fx-check{display:flex;gap:6px;align-items:center;margin-top:5px}
+.fx-check input{width:15px;height:15px;accent-color:#076b64}
+.fx-note,.fx-focus,.fx-warning{font:13px/1.45 system-ui;color:#415f71;margin:6px 0}
+.fx-focus{font-weight:550;min-height:1.5em}
+.fx-refs{margin-top:7px}
+.fx-refs a{color:#06685f;font-size:12px}
+.fx-stats div{padding:7px 10px;background:#eff6f6;border-radius:6px;font-size:12px;color:#425f71}
+.fx-stats b{display:block;font-size:16px;color:#175e59}
+.fx-warning{font-size:12px}
+@media(max-width:850px){
+ .fx-columns,.fx-bar,.fx-bar:has([hidden]){grid-template-columns:1fr}
+ .fx-shells svg{max-height:210px}
+}

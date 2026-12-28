@@ -81,6 +81,24 @@ Die gemeinsamen Profile und Netzoperationen werden mit dem Skript
 Der bestehende Chunk-Compiler bleibt unverändert. Browserprüfungen der Geometrie
 und der Projektwechsel ersetzen keine vergleichbare Messung auf der Ziel-GPU.
 
+### Bestätigte Fassaden am CAD-Projekt (24.12.2026)
+
+Der vorhandene Projektzyklus baut das aktive System aus dem gespeicherten
+Quartiersstand auf. Eine offene Tragwerksvariante mit passender Gebäudezuordnung
+ist Voraussetzung. Jeder Bauabschnitt nutzt dasselbe Abbruchsignal wie die
+CAD-Körper. Nach jeweils 64 Feldern prüft die Darstellung das Zeitbudget von
+sechs Millisekunden. Das Erzeugen der finalen Puffer kann länger dauern.
+Die beiden direkten Mesh-Kinder für opake Teile und Glas werden mit der
+Projektgruppe freigegeben. Sie fließen in die Kollisionsprüfung ein.
+Die Feldbearbeitung erfolgt im Fassadenvergleich, die Körperauswahl bleibt
+beim Tragwerk. Der Chunk-Compiler bleibt unverändert.
+
+Beim [lokalen Vergleich mit 196 CAD-Körpern](../../vectoplan-automatic-plan/docs/facade/05_4.md)
+stieg die Zahl der Zeichenaufrufe von 207 auf 209. Nach A → B → A blieben
+209 Geometrien belegt. Gemessen wurde im isolierten Projektaufbau mit
+SwiftShader bei 1.000 × 700 Pixeln. Ein vergleichbarer Lauf mit Weltstreaming
+und dedizierter GPU steht aus.
+
 ### CAD-Geometrie und Keller (18.09.2026)
 
 Compiler v7 übernimmt die exakten CAD-Footprints in den bestehenden Workerpfad.

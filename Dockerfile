@@ -93,6 +93,10 @@ COPY src/bootstrap ./src/bootstrap
 COPY tools ./tools
 COPY performance ./performance
 COPY tests ./tests
+# Der CAD-Konvertierungstest lädt diese Laufzeitmodule beim Frontend-Check.
+COPY static/mass_plan.js ./static/mass_plan.js
+COPY static/vendor ./static/vendor
+COPY static/facade ./static/facade
 
 
 # -----------------------------------------------------------------------------

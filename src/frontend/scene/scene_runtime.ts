@@ -6706,14 +6706,14 @@ export function createSceneRuntime(options: SceneRuntimeOptions): SceneRuntimeHa
         projectId: bootstrap.runtime.chunk.projectId,
         worldId: bootstrap.runtime.chunk.worldId,
         getEarthGridFrame: () => geodataOverlayScene?.getGroup().userData.earthGrid ?? null,
-        terrainRegionUrl: (
+        terrainRegionUrl: isEarthTerrainWorld() ? (
           bootstrap.runtime.chunk.apiBaseUrl
           + "/projects/"
           + encodeURIComponent(bootstrap.runtime.chunk.projectId)
           + "/worlds/"
           + encodeURIComponent(bootstrap.runtime.chunk.worldId)
           + "/terrain/region"
-        ),
+        ) : undefined,
         mapStructuresUrl: (
           bootstrap.runtime.chunk.apiBaseUrl
           + "/projects/"

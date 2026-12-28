@@ -185,14 +185,17 @@ function normalizeMaterialAppearanceUncached(input: unknown): MaterialAppearance
     return undefined;
   };
 
+  // All consumers (hotbar, held item and world) pass through here. Library
+  // identifiers and colour values must never become relative texture URLs.
+  const icon = asRecord(firstSourceValue("icon"));
   const textureUrl = absoluteHttpUrl(
     appearance.textureUrl
       ?? appearance.texture_url
       ?? firstAssetValue("textureUrl", "texture_url", "previewUrl", "preview_url", "uri", "url")
       ?? firstSourceValue("textureUrl", "texture_url", "previewUrl", "preview_url", "iconUrl", "icon_url")
       ?? asRecord(firstSourceValue("preview")).url
-      ?? asRecord(firstSourceValue("icon")).url
-      ?? asRecord(firstSourceValue("icon")).value,
+      ?? icon.url
+      ?? (icon.kind === "asset-url" ? icon.value : undefined),
   ) ?? fallbackFamilyTextureUrl(sources);
 
   if (!textureUrl && Object.keys(appearance).length === 0) return null;

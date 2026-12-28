@@ -9,11 +9,36 @@ function matches(plan,points){
   const ring=plan?.outline?.points;
   if(!Array.isArray(ring)||!points?.length||ring.length!==points.length)return false;
   const local=toLocal(points,points[0]);
-  return ring.every(a=>local.some(b=>length(a,b)<.1));
+  return local.some((p,start)=>length(ring[0],p)<.1&&[1,-1].some(step=>
+    ring.every((a,i)=>length(a,local[(start+step*i+ring.length)%ring.length])<.1)));
+}
+// A measured proposal retains the axes for editing. Split parts are appended so
+// the original room/door indices and Core quantity keys keep their meaning.
+const measuredCache=new WeakMap();
+function measuredFloor(f){
+  if(f?.measureVersion==null)return f;
+  if(f.measureVersion!==1)throw Error("Unbekannte Version der Bodenflächen.");
+  if(f.clearFaces===1||!f.rooms?.length)return f;
+  if(measuredCache.has(f))return measuredCache.get(f);
+  const rooms=[],extra=[],roomBases=[];
+  f.rooms.forEach(({floorFaces,...r},baseRoom)=>{
+    if(!floorFaces?.length)throw Error("Gemessene Raumfläche fehlt.");
+    roomBases.push(r);
+    floorFaces.forEach(({points,holes=[]},j)=>{
+      const size=Math.abs(signedArea(points))-holes.reduce((s,h)=>s+Math.abs(signedArea(h)),0);
+      const face={...r,points,holes,area:Math.round(Math.round(size*1000)/1e7)/100,baseRoom};
+      if(j)delete face.stampPosition;
+      if(root.CadFloor?.stamp)face.label=root.CadFloor.stamp(face);
+      (j?extra:rooms).push(face);
+    });
+  });
+  const result={...f,roomBases,rooms:rooms.concat(extra),clearFaces:1};
+  measuredCache.set(f,result);
+  return result;
 }
 function floor(plan,i){
   const source=plan.overrides?.find(r=>r.levels.includes(i))?.value||plan;
-  const current=root.CadFloor?.clearFloor?.(source)||source;
+  const current=root.CadFloor?.clearFloor?.(source)||measuredFloor(source);
   const f=plan.wallHatches?.[i]?{...current,levelHatches:plan.wallHatches[i]}:current;
   if(!f.roomWalls?.length||f.expandedRooms)return f;
   return {...f,expandedRooms:true,walls:f.walls.concat(f.roomWalls),doors:f.doors.concat(f.roomDoors||[])};
@@ -72,7 +97,8 @@ const onRing=(p,r)=>r.some((b,i)=>onSide(p,r[(i+r.length-1)%r.length],b));
 function wallSpecs(f){
   const key=f.expandedRooms?f.roomWalls:f.walls;
   const cached=wallCache.get(f.levelHatches||key);
-  if(cached?.walls===key&&cached.options===f.options&&cached.count===f.walls.length)return cached.list;
+  if(cached?.walls===key&&cached.options===f.options&&cached.count===f.walls.length&&
+     f.walls.every((w,i)=>w===cached.items[i]))return cached.list;
   const nodes=new Map(),nodeKeys=new Map(),o=f.options;
   // Generated room/core boundaries can differ by a millimetre. Use the
   // same 2 mm coincidence tolerance as the wall-on-segment test.
@@ -108,7 +134,10 @@ function wallSpecs(f){
     width=({shaft:200,party:240,stair:175})[kind]??width;
     const manual=f.walls[index].manualWidth;
     if(Number.isFinite(manual)&&manual>=20&&manual<=2000)width=manual;
-    const hatch=kind==="shaft"?"concrete":kind==="party"||kind==="stair"?"spz":o.construction==="timber"?"timber":o.construction==="steel"?"steel":"masonry";
+    const framed=Array.isArray(f.frameSection)&&o.construction!=="masonry";
+    const hatch=kind==="shaft"?"concrete":framed?
+      (outside&&o.construction==="timber"?"timber":"drywall"):
+      kind==="party"||kind==="stair"?"spz":["timber","steel","concrete"].includes(o.construction)?o.construction:"masonry";
     const w={a,b,u,len,width,kind,hatch,rail,index,ends:[[0,0],[0,0]]};
     for(const [k,p] of [a,b].entries()){
       const key=nodeKey(p);
@@ -217,7 +246,7 @@ function wallSpecs(f){
     }
   }
   resolveContacts(list);
-  wallCache.set(f.levelHatches||key,{list,walls:key,options:o,count:f.walls.length});
+  wallCache.set(f.levelHatches||key,{list,walls:key,items:f.walls,options:o,count:f.walls.length});
   return list;
 }
 function wallPiece(w,s=0,t=w.len){
@@ -452,6 +481,7 @@ function levels(plan,spec){
 const signedArea=r=>r.reduce((s,[x,y],i)=>{const [a,b]=r[(i+1)%r.length];return s+x*b-a*y},0)/2;
 const perimeter=r=>r.reduce((s,a,i)=>s+length(a,r[(i+1)%r.length]),0);
 function insetRing(r,inset){
+  r=r.filter((p,i)=>length(p,r.at(i-1))>0);
   const sign=Math.sign(signedArea(r));
   const edges=r.map((a,i)=>{
     const b=r[(i+1)%r.length],u=minus(b,a).map(x=>x/(length(a,b)||1)),n=normal(u);
@@ -534,7 +564,7 @@ function windowTakeoff(plan,spec){
   for(let i=0;i<spec.count;i++){
     const f=floor(plan,i);
     function add(op,key){
-      if(op.leaves===0)return;
+      if(op.removed||op.leaves===0)return;
       const width=length(op.a,op.b);
       const box=shadeBox({...op,kind:"window"},f.options.wall||365,0);
       const hasSill=windowSill(op,f.options)>0;
@@ -547,10 +577,64 @@ function windowTakeoff(plan,spec){
   }
   return rows;
 }
+// Same edge intervals as Core's floor_edges. Open functional boundaries
+// and the two ends of a door passage are not physical perimeter strips.
+function floorEdges(f,level){
+  const axes=[[],[]],owners=new Set((f.rooms||[]).map(r=>r.owner));
+  function edge(a,b,owner){
+    const axis=Number(b[0]===a[0]||Math.abs(b[1]-a[1])>Math.abs(b[0]-a[0])+.02);
+    if(b[axis]<a[axis])[a,b]=[b,a];
+    const start=a[axis],end=b[axis];
+    if(end===start)return;
+    const slope=(b[1-axis]-a[1-axis])/(end-start);
+    axes[axis].push({start,end,slope,y:a[1-axis],owner,cuts:[]});
+  }
+  for(const r of [...(f.rooms||[]),...f.units.filter(u=>!owners.has(u.id)),...(f.halls||[f.hall])]){
+    if(!r||r.removed)continue;
+    for(const face of r.floorFaces||[r])for(const ring of [face.points,...(face.holes||[])])
+      ring.forEach((a,i)=>edge(a,ring[(i+1)%ring.length],r));
+  }
+  const walls=wallSpecs(f);
+  let strip=0,passageArea=0;
+  for(const d of f.doors){
+    const w=walls[d.wall],source=f.walls[d.wall];
+    if(!w||source.removed||source.offset||d.removed||d.kind==="lift"||level&&d.kind==="entry")continue;
+    const [x,y]=d.a,[u,v]=d.b,span=length(d.a,d.b);
+    if(!span)continue;
+    if(!source.outside)passageArea+=span*w.width/1e6;
+    for(const sign of [-1,1]){
+      const t=sign*w.width/(2*span),dx=(y-v)*t,dy=(u-x)*t;
+      edge([x+dx,y+dy],[u+dx,v+dy],null);
+    }
+  }
+  for(const list of axes){
+    list.sort((a,b)=>a.start-b.start);
+    list.forEach(({start,end,slope,y,owner,cuts},k)=>{
+      for(let j=k+1;j<list.length&&list[j].start<end;j++){
+        const other=list[j];
+        if(other.owner===owner)continue;
+        const lo=other.start,hi=Math.min(end,other.end),delta=y+slope*(lo-start)-other.y;
+        if(Math.abs(delta)<=.03&&Math.abs(delta+(slope-other.slope)*(hi-lo))<=.03){
+          cuts.push([lo,hi]);other.cuts.push([lo,hi]);
+        }
+      }
+      if(!owner)return;
+      let cursor=start,free=0;
+      for(const [lo,hi] of cuts.sort((a,b)=>a[0]-b[0])){
+        free+=Math.max(0,lo-cursor);
+        cursor=Math.max(cursor,hi);
+      }
+      strip+=(free+end-cursor)*Math.hypot(1,slope)/1000;
+    });
+  }
+  return {strip,passageArea};
+}
 function takeoff(host,plan,spec){
   const box=document.createElement("details");
   box.className="ap-quantities";
   box.innerHTML="<summary>Massenermittlung</summary>";
+  const warning=review(plan);
+  if(warning)box.firstChild.textContent+=" · "+warning;
   box.ontoggle=()=>{
     if(!box.open||box.childElementCount>1)return;
     const rows=quantities(plan,spec),fmt=n=>n.toLocaleString("de-DE",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -602,15 +686,22 @@ function takeoff(host,plan,spec){
     for(let i=0;i<spec.count;i++){
       const f=floor(plan,i);
       const rooms=f.rooms||[],owners=new Set(rooms.map(r=>r.owner));
+      if(f.measureVersion===1){
+        const edges=floorEdges(f,i);
+        if(floorFinish(spec,i)>0)sum("Randdämmstreifen",edges.strip);
+        if(edges.passageArea)sum("Boden in Innentürdurchgängen",edges.passageArea);
+      }
       for(const r of [...rooms,...f.units.filter(u=>!owners.has(u.id)),...(f.halls||[f.hall])]){
         if(!r||r.removed)continue;
-        const holes=r.holes||[];
-        if(spec.floorBuildUps?.[i]!==0)sum("Randdämmstreifen",[r.points,...holes].reduce((s,p)=>s+perimeter(p),0)/1000);
-        const finish=roomStamp(r)[2];
-        if(finish!=="ohne Belag")sum("Belag · "+finish,(Math.abs(signedArea(r.points))-holes.reduce((s,p)=>s+Math.abs(signedArea(p)),0))/1e6);
+        for(const face of r.floorFaces||[r]){
+          const holes=face.holes||[];
+          if(!f.measureVersion&&floorFinish(spec,i)>0)sum("Randdämmstreifen",[face.points,...holes].reduce((s,p)=>s+perimeter(p),0)/1000);
+          const finish=roomStamp(r)[2];
+          if(finish!=="ohne Belag")sum("Belag · "+finish,(Math.abs(signedArea(face.points))-holes.reduce((s,p)=>s+Math.abs(signedArea(p)),0))/1e6);
+        }
       }
     }
-    for(const [name,value] of sums)add("div",name+" · "+fmt(value)+(name.startsWith("Belag")?" m²":" m"));
+    for(const [name,value] of sums)add("div",name+" · "+fmt(value)+(name==="Randdämmstreifen"?" m":" m²"));
   };
   host.append(box);
 }
@@ -629,6 +720,75 @@ function openingLevels(op,o,rise,finish){
   const bottom=sill===0?0:finish+sill;
   const top=automaticHead(op,o)?rise-300:bottom+(op.height??o.height);
   return {bottom,top:Math.min(rise,Math.max(bottom,top))};
+}
+// Intersect the actual trimmed wall solids with the wall axis, in local mm.
+// The nominal CAD line can extend into a neighbouring wall at either end.
+function contactSpans(spec){
+  if(!(spec.len>0))return [];
+  const spans=[],n=normal(spec.u);
+  for(const ring of wallPieces(spec,0,spec.len)){
+    const hits=[];
+    let a=minus(ring.at(-1),spec.a),y=dot(a,n);
+    for(const point of ring){
+      const b=minus(point,spec.a),v=dot(b,n);
+      if(Math.abs(v)<1e-5)hits.push(dot(b,spec.u));
+      if(y*v<0)hits.push(dot(seg(a,b,y/(y-v)),spec.u));
+      a=b;y=v;
+    }
+    if(hits.length>1)spans.push([Math.min(...hits),Math.max(...hits)]);
+  }
+  const joined=[];
+  for(const [a,b] of spans.sort((x,y)=>x[0]-y[0])){
+    if(b-a<.001)continue;
+    const prev=joined.at(-1);
+    if(prev&&a<=prev[1]+.002)prev[1]=Math.max(prev[1],b);
+    else joined.push([a,b]);
+  }
+  return joined;
+}
+function openingAudit(f,spec,level,rise,finish){
+  const spans=contactSpans(spec),checked=[],wall=f.walls[spec.index];
+  const base=wall.offset||0,head=Math.min(rise,base+(wall.height||rise));
+  const station=p=>dot(minus(p,spec.a),spec.u);
+  const mm=x=>x.toFixed(1).replace(".",",")+" mm";
+  const eps=2; // same tolerance as the structural opening check
+  for(const list of ["doors","windows"]){
+    f[list].forEach((raw,index)=>{
+      if(raw.removed||raw.wall!==spec.index)return;
+      const landing=raw.kind==="entry"&&level>0;
+      if(landing&&f.mode!=="landing")return;
+      const op=landing?{...raw,kind:"window",sill:raw.sill??900,height:raw.height??1250}:raw;
+      const window=op.kind==="window"||list==="windows",type=window?"Fenster":"Tür";
+      const part=(landing?"landingWindow":list==="windows"?"window":"door")+index;
+      const [lo,hi]=[station(op.a),station(op.b)].sort((a,b)=>a-b);
+      const {bottom,top}=openingLevels(op,f.options,rise,finish);
+      const reasons=[],row={part,type,lo,hi,bottom,top,reasons,op};
+      const intended=window&&automaticHead(op,f.options)?rise-300:
+        bottom+(op.height??(window?f.options.height:op.kind==="door"?2020:2100));
+      if(![lo,hi,bottom,top,intended].every(Number.isFinite)||hi-lo<=eps||top<=bottom)
+        reasons.push("Öffnungsmaße ungültig");
+      if(bottom<base-eps||intended>head+eps||top>head+eps)
+        reasons.push("Öffnung außerhalb der Wandhöhe");
+      if([op.a,op.b].some(p=>Math.abs(dot(minus(p,spec.a),normal(spec.u)))>eps))
+        reasons.push("Öffnung neben der Wandachse");
+      if(lo < -eps || hi>spec.len+eps)reasons.push("Öffnung außerhalb der Wandachse");
+      if(!spans.length)reasons.push("Keine durchgehende Wandachse");
+      else if(!spans.some(([a,b])=>lo>=a-eps&&hi<=b+eps)){
+        const before=spans[0][0]-lo,after=hi-spans.at(-1)[1];
+        if(before>eps)reasons.push("Wandanfang · "+mm(before)+" außerhalb der Kontaktachse");
+        if(after>eps)reasons.push("Wandende · "+mm(after)+" außerhalb der Kontaktachse");
+        if(before<=eps&&after<=eps)reasons.push("Unterbrechung im Wandanschluss");
+      }
+      for(const other of checked){
+        if(Math.min(hi,other.hi)-Math.max(lo,other.lo)>eps&&Math.min(top,other.top)-Math.max(bottom,other.bottom)>eps){
+          reasons.push("Überlappung mit "+other.type);
+          other.reasons.push("Überlappung mit "+type);
+        }
+      }
+      checked.push(row);
+    });
+  }
+  return {spans,checked};
 }
 // Draw exposed edges only. Keep the underlying closed paths for hit testing,
 // wall-specific hatching and selection. Partial overlaps occur at T joints.
@@ -724,6 +884,367 @@ function stairStamp(parent,[x,y],{risers,jump,going},maxWidth,maxHeight){
   add(stamp,"rect",{x:x-5.15*font,y:y-1.95*font,width:10.3*font,height:3.9*font,fill:"#fff",stroke:"none"});
   const text=add(stamp,"text",{x,y,"font-size":font,"font-family":"Arial, sans-serif","text-anchor":"middle",fill:"#172838",stroke:"none"});
   for(const [k,line] of lines.entries())add(text,"tspan",{x,dy:k?1.18*font:-.84*font}).textContent=line;
+}
+// Furniture uses the same local millimetres as wall and door axes. Symbols
+// never participate in picking wall parts or in the construction quantities.
+function furnitureShape(parent,tag,attributes){
+  const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for(const [k,v] of Object.entries(attributes))node.setAttribute(k,String(v));
+  parent.append(node);return node;
+}
+function furnitureSymbol(parent,obj,project,selected=false){
+  const group=furnitureShape(parent,"g",{"data-furniture":obj.type});
+  const [a,b,c,d]=obj.points.map(p=>project(p));
+  const xy=(x,y)=>seg(seg(a,b,x),seg(d,c,x),y);
+  const polygon=(points,fill,width=19)=>furnitureShape(group,"polygon",{
+    points:points.map(p=>p.join(",")).join(" "),fill,stroke:selected?"#005ab0":"#234462","stroke-width":width});
+  const detail=(x,y,w,h)=>polygon([xy(x,y),xy(x+w,y),xy(x+w,y+h),xy(x,y+h)],"#f1f8ff",13);
+  if(obj.chair)polygon(obj.chair.map(p=>project(p)),"#c0d2df");
+  polygon([a,b,c,d],obj.field?"none":selected?"#81cafa":"#d2e6f4",selected?38:22);
+  if(["bed","singleBed","cot","care"].includes(obj.type)){
+    detail(.07,.06,.86,.18);detail(.03,.31,.94,.65);
+  }else if(["counter","desk","conference","pupil","console"].includes(obj.type)){
+    detail(.24,.1,.52,.24);detail(.36,.52,.28,.2);
+  }else if(["wardrobe","shelf","kitchen","locker","sofa","seat","files"].includes(obj.type)){
+    const count=Math.max(1,Math.min(6,Math.round(obj.widthMm/720)));
+    for(let i=0;i<count;i++)detail((i+.06)/count,.16,.88/count,.7);
+  }else if(["wc","basin","shower","tub","roofPool"].includes(obj.type))detail(.12,.17,.76,.72);
+  else detail(.1,.12,.8,.25);
+  return group;
+}
+function storedLevel(plan,index){
+  return plan?.overrides?.find(o=>o.levels.includes(index))?.value||plan;
+}
+function review(plan){
+  const levels=[plan,...(plan.overrides||[]).map(r=>r.value)],reasons=[];
+  if(levels.some(f=>f.partitionIncomplete))reasons.push("Raumaufteilung");
+  if(levels.some(f=>f.metrics?.stale))reasons.push("Fachbericht nach Änderung erneut prüfen");
+  if(levels.some(f=>f.furniture?.issues?.length||f.furniture?.rooms?.some(r=>r.issue||r.partial)))
+    reasons.push("Möblierung");
+  const report=plan.programReport;
+  if(report?.placementPending||report?.unassigned||report?.missingRequiredM2||report?.roomShortfallM2||
+      report?.accessCheck?.pending||(report?.placedRooms||0)<(report?.requestedRooms||0))reasons.push("Raumprogramm");
+  return reasons.length?"Grundriss unvollständig · "+reasons.join(", "):"";
+}
+const portalId=(level,kind,index)=>"L"+level+"-"+kind+index;
+// CAD, housing and Core use the authored room indices, never display-only split faces.
+function buildingLinks({id,body}){
+  const {automatic:plan,storeys}=body;
+  if(!id||!plan||!matches(plan,body.free_points_mm)||storeys.levelIds?.length!==storeys.count||
+      new Set(storeys.levelIds).size!==storeys.count)throw Error("Gebäude und Geschossbezüge prüfen.");
+  return storeys.levelIds.map((storeyId,level)=>{
+    const f=storedLevel(plan,level),walls=f.walls.concat(f.expandedRooms?[]:f.roomWalls||[]);
+    const base="plan/"+id+"/"+storeyId+"/",portals=[],rooms=[],units=[];
+    const address={schema:"vp-building-link/1",hostId:id,storeyId,level};
+    for(const [index,room] of (f.roomBases||f.rooms||[]).entries()){
+      const link={...address,roomId:base+"space"+index,owner:room.owner};
+      const layout=f.furniture?.rooms.find(r=>r.group==="rooms"&&r.index===index);
+      if(layout){
+        if(layout.owner!==room.owner||layout.name!==room.name)throw Error("Möblierung und Raum prüfen.");
+        link.furnitureCount=layout.objects?.length||0;
+      }
+      rooms.push(link);
+    }
+    // Measure indivisible units only when there are no individual room faces.
+    const owners=new Set(rooms.map(r=>r.owner));
+    for(const [index,unit] of (f.units||[]).entries()){
+      if(unit.removed||owners.has(unit.id))continue;
+      const link={...address,roomId:base+"room"+index,owner:unit.id};
+      const layout=f.furniture?.rooms.find(r=>r.group==="units"&&r.index===index);
+      if(layout){
+        if(layout.owner!==unit.id)throw Error("Möblierung und Einheit prüfen.");
+        link.furnitureCount=layout.objects?.length||0;
+      }
+      units.push(link);
+    }
+    for(const [kind,items] of [["door",f.doors.concat(f.expandedRooms?[]:f.roomDoors||[])],["window",f.windows]]){
+      items.forEach((op,j)=>{
+        const landing=level>0&&op.kind==="entry";
+        if(op.removed||landing&&f.mode!=="landing")return;
+        const wall=walls[op.wall];
+        if(!wall||wall.removed)throw Error("Wand der Öffnung prüfen.");
+        const link={...address,portalId:portalId(level,landing?"landingWindow":kind,j),
+          boundaryId:base+"wall"+op.wall,exterior:!!wall.outside};
+        for(const [key,field] of [["room","roomId"],["connectsTo","targetRoomId"]])if(key in op){
+          const room=rooms[op[key]];
+          if(!room||room.owner!==op.owner)throw Error("Raumbezug der Öffnung prüfen.");
+          link[field]=room.roomId;
+        }
+        portals.push(link);
+      });
+    }
+    return {...address,outline:f.outline||plan.outline,rooms,units,portals};
+  });
+}
+function placementKey(level,row){
+  const face=level[row.group]?.[row.index];
+  return JSON.stringify([level.furniture.version,row.group,row.index,row.owner,row.name,
+    face?.programRoom,face?.programIndex,face?.floorFaces,row.cuts,row.recipe]);
+}
+function restoreFurniture(plan,old){
+  if(!old?.furniture||old.metrics?.stale)return;
+  const count=plan.options?.count||1;
+  for(const level of [plan,...(plan.overrides||[]).map(o=>o.value)]){
+    // A regenerated layout may now cover several previously distinct floors.
+    // Only carry an edit if all of them shared the same source layout.
+    const sources=new Set();
+    for(let i=0;i<count;i++)if(storedLevel(plan,i)===level)
+      sources.add(i<(old.options?.count||1)?storedLevel(old,i):null);
+    if(sources.size!==1)continue;
+    const [previous]=sources;
+    if(!level.furniture||!previous?.furniture||previous.metrics?.stale)continue;
+    const edits=new Map(previous.furniture.rooms.filter(r=>r.edited).map(r=>[placementKey(previous,r),r]));
+    level.furniture.rooms=level.furniture.rooms.map(r=>structuredClone(edits.get(placementKey(level,r))||r));
+  }
+}
+function furnitureEditor(box,plan,levelIndex,url,redraw,mark,busy){
+  box.replaceChildren();
+  const level=storedLevel(plan,levelIndex),data=level?.furniture;
+  box.hidden=!data;
+  if(!data)return;
+  const rows=data.rooms;
+  const el=(parent,tag,text)=>{
+    const node=document.createElement(tag);if(text!=null)node.textContent=text;
+    parent.append(node);return node;
+  };
+  const button=(parent,text,action)=>{
+    const b=el(parent,"button",text);b.type="button";b.onclick=action;return b;
+  };
+  const heading=el(box,"strong");
+  if(data.feedback){
+    const {before,after,expanded,reserve,doors,repartitioned,exchanged,shortenedM2}=data.feedback;
+    const steps=[];
+    if(expanded)steps.push(expanded+" erweitert aus Reserve "+reserve);
+    if(exchanged?.length)steps.push("Raumlage getauscht");
+    else if(repartitioned)steps.push("Trennwände angepasst");
+    if(doors)steps.push(doors+" Türposition"+(doors>1?"en":"")+" angepasst");
+    if(shortenedM2>0)steps.push("Flurenden gekürzt");
+    const detail=el(box,"details");
+    el(detail,"summary","Automatische Prüfung · "+before.placed+" → "+after.placed+" möbliert");
+    el(detail,"div",steps.join(" · ")||"Ausgangsaufteilung beibehalten");
+    const fmt=v=>v.toLocaleString("de-DE",{maximumFractionDigits:2})+" m²";
+    el(detail,"div","Flächenziel erreicht · "+after.targetMet+" von "+after.rooms+" Räumen");
+    el(detail,"div","Fehlfläche je Raum summiert · "+fmt(before.missingM2)+" → "+fmt(after.missingM2));
+    el(detail,"div","Private Flure · "+fmt(before.corridorM2)+" → "+fmt(after.corridorM2));
+    if(shortenedM2>0)el(detail,"div","Durch kürzere Flurenden je Geschoss eingespart · "+fmt(shortenedM2));
+    if(Number.isFinite(before.sharedHallM2)&&Number.isFinite(after.sharedHallM2))
+      el(detail,"div","Gemeinsame Flure · "+fmt(before.sharedHallM2)+" → "+fmt(after.sharedHallM2));
+    if(Number.isFinite(before.circulationM2)&&Number.isFinite(after.circulationM2))
+      el(detail,"div","Alle Flure je Geschoss · "+fmt(before.circulationM2)+" → "+fmt(after.circulationM2));
+    el(detail,"div","Freie Einheiten · "+fmt(before.reserveM2)+" → "+fmt(after.reserveM2));
+  }
+  if(data.joint?.length){
+    const detail=el(box,"details");
+    const labels={partition:"Zuschnitt geändert",door:"Tür verschoben",swap:"Räume getauscht",passage:"Durchgang ergänzt"};
+    const number=v=>v.toLocaleString("de-DE",{maximumFractionDigits:2});
+    el(detail,"summary","Raumaufteilung und Wege · "+data.joint.filter(r=>r.changes.length).length+" von "+data.joint.length+" Einheiten angepasst");
+    for(const {owner,changes,before,after} of data.joint){
+      el(detail,"div",owner+" · "+([...new Set(changes)].map(k=>labels[k]).join(" · ")||"Aufteilung beibehalten"));
+      el(detail,"small","Privater Flur · "+number(before.hallM2)+" → "+number(after.hallM2)+" m²");
+      const walk=s=>s.unreachable?s.unreachable+" offen":number(s.longestM)+" m";
+      el(detail,"small","Längster Weg ab Eingang · "+walk(before)+" → "+walk(after));
+    }
+  }
+  if(data.wallShifts?.length||data.wallChains?.length||data.wallNetworks?.length){
+    const area=v=>v.toLocaleString("de-DE",{minimumFractionDigits:2})+" m²";
+    const name=i=>{
+      const room=level.rooms[i];
+      return room.name+(level.rooms.some(r=>r!==room&&r.owner===room.owner&&r.name===room.name)?" "+room.programIndex:"");
+    };
+    if(data.wallShifts?.length){
+      const detail=el(box,"details");
+      el(detail,"summary","Trennwände verschoben · "+data.wallShifts.length+
+        (data.wallShifts.length===1?" Einzelverschiebung":" Einzelverschiebungen"));
+      for(const move of data.wallShifts){
+        el(detail,"div",move.owner+" · "+name(move.donor)+" → "+name(move.receiver));
+        el(detail,"small",move.offsetMm.toLocaleString("de-DE")+" mm · abgegeben "+area(move.givenM2)+
+          " · gewonnen "+area(move.gainedM2));
+      }
+    }
+    if(data.wallChains?.length){
+      const detail=el(box,"details");
+      el(detail,"summary","Wandfolgen · "+data.wallChains.length+" auf diesem Geschoss");
+      for(const {owner,rooms,steps,recoveredM2,addedRooms} of data.wallChains){
+        el(el(detail,"div"),"strong",owner+" · "+rooms.length+" Räume · "+area(recoveredM2)+" weniger Fehlfläche"+
+          (addedRooms?" · zusätzlich möbliert "+addedRooms:""));
+        rooms.forEach(({index,beforeM2,afterM2},k)=>{
+          el(el(detail,"div"),"small",name(index)+" · "+area(beforeM2)+" → "+area(afterM2));
+          if(steps[k])el(el(detail,"div"),"small","↓ Trennwand um "+steps[k].offsetMm.toLocaleString("de-DE")+" mm verschoben");
+        });
+      }
+    }
+    if(data.wallNetworks?.length){
+      const detail=el(box,"details");
+      el(detail,"summary","Wandnetz und Flur · "+data.wallNetworks.length+" auf diesem Geschoss");
+      for(const net of data.wallNetworks){
+        el(el(detail,"div"),"strong",net.owner+" · "+net.rooms.length+(net.rooms.length===1?" Raum":" Räume"));
+        if(net.savedM2)el(detail,"div","Privater Flur · "+area(net.hallBeforeM2)+" → "+area(net.hallAfterM2));
+        el(el(detail,"div"),"small","Längster Weg ab Eingang · "+net.longestM.toLocaleString("de-DE")+" m");
+        for(const axis of net.axes){
+          const count=axis.walls.length;
+          el(el(detail,"div"),"small",count+(count===1?" Wandabschnitt":" Wandabschnitte")+
+            " um "+axis.offsetMm.toLocaleString("de-DE")+" mm verschoben");
+        }
+        for(const room of net.rooms){
+          el(el(detail,"div"),"small",name(room.index)+" · "+area(room.beforeM2)+" → "+area(room.afterM2));
+        }
+        if(net.recoveredM2)el(detail,"div",area(net.recoveredM2)+" weniger Fehlfläche");
+        if(net.addedRooms)el(detail,"div","Zusätzlich möbliert · "+net.addedRooms);
+      }
+    }
+  }
+  const repeats=Array.from({length:plan.options.count},(_,i)=>i).filter(i=>storedLevel(plan,i)===level);
+  if(repeats.length>1)el(box,"small","Gemeinsame Aufteilung · Änderungen gelten für "+repeats.length+" gleiche Geschosse.");
+  for(const issue of data.issues)el(box,"small",issue).className="ap-placement-error";
+  const requested=data.requestedRooms??rows.length;
+  if(!rows.length){heading.textContent=requested?"0 von "+requested+" Räumen aufgeteilt":"Keine zugeordneten Räume";return}
+  const select=el(el(box,"label","Raum im Grundriss"),"select");
+  const label=r=>r.owner+" · "+r.name+" · "+r.areaM2.toLocaleString("de-DE")+" m²"+(r.issue?" · offen":r.partial?" · teilweise":r.customItems?" · eigene Auswahl":"");
+  rows.forEach((r,i)=>select.add(new Option(label(r),i)));
+  select.selectedIndex=Math.max(0,rows.findIndex(r=>r.objects));
+  const area=el(box,"div");area.className="ap-placement-body";
+  let active=0,clear=true;
+  function show(){
+    const row=rows[select.selectedIndex],face=level[row.group][row.index].floorFaces?.[0];
+    const partial=rows.filter(r=>r.partial).length;
+    heading.textContent=rows.filter(r=>r.objects&&!r.partial).length+" von "+requested+" Räumen möbliert"+
+      (partial?" · "+partial+" teilweise":"")+" · "+(levelIndex?levelIndex+". OG":"EG");
+    select.selectedOptions[0].textContent=label(row);
+    area.replaceChildren();
+    const status=el(area,"output");status.setAttribute("aria-live","polite");
+    let pending=false;
+    const original=level[row.group][row.index];
+    const locked=plan.program?.zones.some(z=>z.rooms.some(r=>r.locked&&
+      (r.id===original.programRoom||row.group==="units"&&z.id===original.programZone)));
+    if(row.cuts&&face&&!locked){
+      const drawer=el(area,"details");el(drawer,"summary","Eigene Möbelauswahl");
+      const content=el(drawer,"div");content.className="ap-placement-body";
+      drawer.ontoggle=async()=>{
+        if(!drawer.open||content.childElementCount)return;
+        try{
+          const body=JSON.stringify({schema:"vp-floor-catalog/1",includeFurnishing:true});
+          const result=await (await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body})).json();
+          if(!content.isConnected||content.childElementCount)return;
+          if(!result.ok||result.furnishing.version!==data.version)throw Error("Ausstattungskatalog neu laden.");
+          const catalogue=result.furnishing;
+          const item=el(el(content,"label","Einzelmöbel auswählen"),"select");
+          for(const [id,s] of Object.entries(catalogue.items).sort((a,b)=>a[1].name.localeCompare(b[1].name,"de")))
+            item.add(new Option(s.name+" · "+s.widthMm+" × "+s.depthMm,id));
+          el(content,"small","Beim Ergänzen und Entfernen bleiben die anderen Möbel an ihrer Position.");
+          const actions=el(content,"div");actions.className="ap-placement-actions";
+          button(actions,"Nur dieses Möbel",()=>apply(null,[{type:item.value}]));
+          const specs=row.customItems||row.recipe.items||catalogue.kits[row.recipe.kit||catalogue.profiles[row.recipe.profile]].items;
+          if(row.objects){
+            const keep=row.objects.map(({x,y,angleDeg})=>({x,y,angleDeg}));
+            button(actions,"Ergänzen",()=>apply([...keep,null],[...specs,{type:item.value}]));
+            if(row.objects.length>1)button(actions,"Auswahl entfernen",()=>{
+              const list=structuredClone(specs);
+              let n=active;
+              for(const [index,s] of list.entries()){
+                const count=(s.places&&row.recipe.capacity)||s.count||1;
+                if(n>=count){n-=count;continue}
+                if(count===1)list.splice(index,1);
+                else Object.assign(s,{places:false,count:count-1});
+                break;
+              }
+              apply(keep.filter((_,i)=>i!==active),list);
+            });
+          }
+          if(row.customItems)button(actions,"Vorlage laden",()=>apply(null,null));
+        }catch(e){status.textContent=e.message}
+      };
+    }
+    if(row.customItems)el(area,"small",row.partial?"Teilbelegung · Die vollständige Vorlage passte bei der Suche nicht.":"Eigene Auswahl · Abweichung von der Vorlage").className="ap-placement-error";
+    if(row.issue){el(area,"small",row.issue).className="ap-placement-error";return}
+    if(row.targetM2>row.areaM2)el(area,"small","Flächenvorgabe unterschritten · "+row.targetM2.toLocaleString("de-DE")+" m² benötigt.").className="ap-placement-error";
+    if(row.specialist)el(area,"small","Sonderausstattung · Fachprüfung erforderlich.");
+    const ns="http://www.w3.org/2000/svg";
+    const svg=document.createElementNS(ns,"svg");area.append(svg);
+    const xs=face.points.map(p=>p[0]),ys=face.points.map(p=>p[1]),a=Math.min(...xs),b=Math.min(...ys);
+    svg.setAttribute("viewBox",[a-180,b-180,Math.max(...xs)-a+360,Math.max(...ys)-b+360].join(" "));
+    svg.setAttribute("aria-label",row.name+" · Möbel verschieben");
+    const path=ps=>"M"+ps.map(v=>v.join(",")).join("L");
+    const draw=(pts,color,edge,width=14)=>furnitureShape(svg,"path",{
+      d:path(pts)+"Z",fill:color,stroke:edge,"stroke-width":width});
+    furnitureShape(svg,"path",{d:[face.points,...(face.holes||[])].map(p=>path(p)+"Z").join(" "),
+      "fill-rule":"evenodd",fill:"white",stroke:"#253e54","stroke-width":65});
+    if(clear){
+      for(const q of row.access)draw(q,"#e2efe9","#639f84");
+      for(const q of row.objects)draw(q.clear,"#67b28e27","#5b9c84").setAttribute("stroke-dasharray","50 38");
+    }
+    for(const q of row.swing)draw(q,"#fce5cc","#a65c1c");
+    for(const q of row.cuts)draw([q.a,q.b],"none",q.kind==="glazing"?"#4890b9":"#c87927",72);
+    const object=el(el(area,"label","Möbel oder Gerät"),"select");
+    row.objects.forEach((o,i)=>object.add(new Option((i+1)+" · "+o.name+" · "+o.widthMm+" × "+o.depthMm+" mm",i)));
+    object.selectedIndex=active;
+    object.onchange=()=>{active=object.selectedIndex;show()};
+    const fields=el(area,"div");fields.className="ap-placement-coords";
+    const current=row.objects[active];
+    function input(label,value){
+      const f=el(el(fields,"label",label),"input");f.type="number";f.step="any";f.value=String(value);return f;
+    }
+    const x=input("X · mm",current.x),y=input("Y · mm",current.y),angle=input("Winkel · °",current.angleDeg);
+    const actions=el(area,"div");actions.className="ap-placement-actions";
+    button(actions,"90° drehen",()=>{angle.value=String((angle.valueAsNumber+90)%360);apply()});
+    button(actions,"Position prüfen",()=>apply());
+    const tools=el(area,"div");tools.className="ap-placement-actions";
+    button(tools,"Freiräume",()=>{clear=!clear;show()}).setAttribute("aria-pressed",String(clear));
+    button(tools,"Neu anordnen",()=>apply(null));
+    el(area,"small","Möbel ziehen oder Mittelpunkt und Winkel eingeben. Grün zeigt Freiräume, Orange die Türbereiche.");
+    async function apply(poses=row.objects.map((o,i)=>i===active?
+      {x:x.valueAsNumber,y:y.valueAsNumber,angleDeg:angle.valueAsNumber}:{x:o.x,y:o.y,angleDeg:o.angleDeg}),items=row.customItems){
+      if(pending)return;
+      pending=true;busy(true);
+      select.disabled=true;
+      for(const f of area.querySelectorAll("button,input,select"))f.disabled=true;
+      status.textContent="Positionen werden geprüft …";
+      let message;
+      try{
+        const recipe=items?{...row.recipe,items}:row.recipe;
+        const body={schema:"vp-room-placement/1",face,cuts:row.cuts,recipe,poses};
+        const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+        const result=await response.json();
+        if(!area.isConnected)return;
+        if(!result.ok)throw Error(result.message||"Position prüfen.");
+        if(items!==row.customItems)delete row.partial;
+        if(items)row.customItems=items;else delete row.customItems;
+        delete row.issue;
+        Object.assign(row,result.placement,{edited:poses!==null||!!items});
+        active=poses?.at(-1)===null?row.objects.length-1:Math.min(active,row.objects.length-1);
+        mark();redraw();
+      }catch(e){message=e.message}
+      finally{
+        busy(false);pending=false;select.disabled=false;
+        if(area.isConnected){
+          show();
+          const out=area.querySelector("output");
+          out.textContent=message||"Positionen geprüft und übernommen.";
+          out.classList.toggle("ap-warn",!!message);
+        }
+      }
+    }
+    const local=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    row.objects.forEach((o,i)=>{
+      const symbol=furnitureSymbol(svg,o,p=>p,i===active);
+      symbol.onpointerdown=e=>{
+        if(pending||e.button!==0||!e.isPrimary)return;
+        e.preventDefault();active=i;object.selectedIndex=i;
+        const start=local(e);symbol.setPointerCapture(e.pointerId);
+        symbol.onpointermove=ev=>{
+          const p=local(ev);
+          symbol.setAttribute("transform","translate("+(p.x-start.x)+" "+(p.y-start.y)+")");
+        };
+        symbol.onpointercancel=()=>show();
+        symbol.onpointerup=ev=>{
+          const p=local(ev);symbol.onpointermove=null;
+          if(Math.hypot(ev.clientX-e.clientX,ev.clientY-e.clientY)<3){show();return}
+          x.value=String(Math.round(o.x+p.x-start.x));y.value=String(Math.round(o.y+p.y-start.y));
+          angle.value=String(o.angleDeg);apply();
+        };
+      };
+    });
+  }
+  select.onchange=()=>{active=0;show()};show();
 }
 function drawing(plan,project=v=>v,labels=false,level=0,mode="architecture",part="",storeys={rise:plan.options.rise}){
   const source=plan;
@@ -940,6 +1461,20 @@ function drawing(plan,project=v=>v,labels=false,level=0,mode="architecture",part
     if(!level||op.kind!=="entry")opening(op,"door"+i,false);
     else if(plan.mode==="landing")opening({...op,sill:op.sill??900},"landingWindow"+i,true);
   });
+  const system=plan.options.construction,section=plan.frameSection;
+  if(Array.isArray(section)&&section.length<=5000&&["steel","timber","concrete"].includes(system)){
+    const fill=system==="steel"?"#234865":patterns(group,system,system==="timber"?"#e6be8a":"#a8b8c5")(system);
+    for(const cap of section){
+      if(!Array.isArray(cap)||![4,12].includes(cap.length)||!cap.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)))continue;
+      const column=stroke(cap,"",system==="steel"?6:14,fill,true);
+      column.setAttribute("data-column",system);
+      column.setAttribute("pointer-events","none");
+    }
+  }
+  if(plan.furniture&&!source.metrics?.stale&&!plan.metrics?.stale){
+    const layer=add("g",{"pointer-events":"none","class":"ap-furniture"});
+    for(const row of plan.furniture.rooms)for(const obj of row.objects||[])furnitureSymbol(layer,obj,project);
+  }
   return group;
 }
 function ribbon(a,b,w){
@@ -1062,7 +1597,8 @@ function geometry(T,plan,storeys,at,mode="architecture",level=-1,gap=0,highlight
         for(const [j,u] of f.units.entries()){
           if(u.removed||!diagram&&f.rooms?.some(q=>q.owner===u.id))continue;
           mark("room"+j,"room");
-          prism(u.points,base,diagram?rise-250:Math.max(1,finish),diagram?palette[j%palette.length]:["#ead6b9","#e2c6a9","#e8d0b2"][j%3],u.holes);
+          for(const face of diagram?[u]:u.floorFaces||[u])
+            prism(face.points,base,diagram?rise-250:Math.max(1,finish),diagram?palette[j%palette.length]:["#ead6b9","#e2c6a9","#e8d0b2"][j%3],face.holes);
         }
         if(!diagram)for(const [j,q] of (f.rooms||[]).entries()){
           mark("space"+j,"room");
@@ -1072,7 +1608,8 @@ function geometry(T,plan,storeys,at,mode="architecture",level=-1,gap=0,highlight
         (f.halls||[f.hall]).forEach((r,j)=>{
           if(r.removed)return;
           mark(j?"hall"+j:"hall","room");
-          prism(r.points,base,diagram?40:Math.max(1,finish),"#c4cbd0",r.holes);
+          for(const face of diagram?[r]:r.floorFaces||[r])
+            prism(face.points,base,diagram?40:Math.max(1,finish),"#c4cbd0",face.holes);
         });
       }
       if(mode!=="plates"&&mode!=="facade")for(const [ci,c] of f.cores.entries()){
@@ -1351,7 +1888,7 @@ function windowArcs(a,b,inward,settings){
     return move(seg(p,q,Math.cos(angle)),inward,length(p,q)*Math.sin(angle));
   }),p]);
 }
-root.VPPlan={stairFlight,stairHeight,stairStamp,windowArcs,roomStamp,shadeText,shadeBox,exposedEdges,leaf,insetRing,levels,foundationProfile,quantities,windowTakeoff,slabProfile,openingLevels,automaticHead,solids,wallSpecs,wallPiece,wallPieces,hatchFor,hatchControl,patterns,wallInfo,geometry,openings,platforms,materials,drawing,floor,matches,toLocal,components};
+root.VPPlan={buildingLinks,portalId,review,furnitureEditor,restoreFurniture,measuredFloor,floorEdges,openingAudit,stairFlight,stairHeight,stairStamp,windowArcs,roomStamp,shadeText,shadeBox,exposedEdges,leaf,insetRing,levels,foundationProfile,quantities,windowTakeoff,slabProfile,floorFinish,openingLevels,automaticHead,solids,wallSpecs,wallPiece,wallPieces,hatchFor,hatchControl,patterns,wallInfo,geometry,openings,platforms,materials,drawing,floor,matches,toLocal,components};
 })(globalThis);
 
 (function(root){
@@ -1379,6 +1916,7 @@ api.view=function(parent,m,redraw){
 // Grid values refer to finished plan dimensions between the OUTSIDE faces.
 // The stored building line and outline describe wall axes, in millimetres.
 const grids={
+  concrete:{name:"Stahlbeton",step:50,joint:0,wall:320,inner:125},
   masonry:{name:"Mauerwerksbau",step:125,joint:10,wall:365,inner:115},
   timber:{name:"Holzbau",step:50,joint:0,wall:300,inner:125},
   steel:{name:"Stahlbau",step:100,joint:0,wall:300,inner:125}
@@ -1412,7 +1950,8 @@ api.fitConstruction=(source,options,offsetPath)=>{
     return {dir,c,ratio:fit(n)/n};
   });
   const put=p=>p.map((x,k)=>Math.round((x+axes.reduce((s,{dir,c,ratio})=>s+(dot(p,dir)-c)*(ratio-1)*dir[k],0))*1000)/1000);
-  return {...source,ring:ring.map(put),path:path.map(put),depth:depth?fit(depth):0};
+  return {...source,ring:ring.map(put),path:path.map(put),depth:depth?fit(depth):0,
+    ...(source.holes?.length?{holes:source.holes.map(h=>h.map(put))}:{})};
 };
 api.retainDetails=(plan,old)=>{
   if(!old)return plan;
@@ -1489,6 +2028,1131 @@ api.dimensions=(host,options,edit)=>{
   }
   return {box,set,read};
 };
+// Programme drafts belong to this editor instance. Only the server resolves
+// the catalogue, repeated floors and the areas used to generate proposals.
+function roomProgram(box,url,changed){
+  let draft, catalog, count, active=0, serial=0, version=0, running, previous, lastSummary, lastResult;
+  let coreCount=0,pinned=false;
+  const topologies={independent:"Getrennte Kerne",linked:"Verbindungsflur",ring:"Ringflur"};
+  const separations={entry:"Getrennte Eingänge",core:"Getrennte Kerne",route:"Kreuzungsfreie Wege",network:"Getrennte Flurnetze"};
+  const resources={entry:"Eingang",core:"Kern",lift:"Aufzüge im Kern",stair:"Treppe im Kern",
+    hall:"Gemeinsamer Flur",segment:"Sperrlinie",unit:"Einheitstür",zone:"Bereich",room:"Raum"};
+  const operations=[["both","Beide"],["normal","Normalbetrieb"],["reduced","Reduziert"]];
+  let showTraffic,trafficMode="normal";
+  const el=(parent,tag,text,cls)=>{
+    const node=document.createElement(tag);
+    if(text!=null)node.textContent=text;
+    if(cls)node.className=cls;
+    parent.append(node);return node;
+  };
+  const row=parent=>el(parent,"div",null,"ap-program-row");
+  function button(parent,text,action){
+    const b=el(parent,"button",text);b.type="button";b.onclick=action;return b;
+  }
+  function select(parent,label,choices,value,update){
+    const s=el(el(parent,"label",label),"select");
+    for(const [id,title] of choices)s.add(new Option(title,id));
+    if(value!=null)s.value=String(value);
+    if(update)s.onchange=()=>update(s.value);
+    return s;
+  }
+  function input(parent,label,value,update,numeric=false){
+    const field=el(el(parent,"label",label),"input");
+    if(numeric){field.type="number";field.step=numeric==="area"?".01":"1";field.min="0"}
+    field.value=value??"";
+    field.oninput=()=>update(numeric?(field.value===""?null:field.valueAsNumber):field.value);
+    return field;
+  }
+  const fmt=n=>n.toLocaleString("de-DE",{maximumFractionDigits:2})+" m²";
+  const floor=i=>i?i+". OG":"EG";
+  function flowFields(parent){
+    if(!catalog.flowDefaults)return;
+    const block=el(parent,"details",null,"ap-flow-settings");
+    const flow=draft.flow;
+    el(block,"summary","Personenströme und Kapazitäten · "+(flow?"aktiv":"aus"));
+    select(block,"Flurdimensionierung",[["off","Aus"],["measure","Nur prüfen"],["size","Prüfen und aufweiten"]],
+      !flow?"off":flow.resize?"size":"measure",v=>{
+        if(v==="off")delete draft.flow;
+        else{
+          draft.flow??=structuredClone(catalog.flowDefaults);
+          draft.flow.resize=v==="size";
+          draft.adaptHall=draft.optimizeNetwork=true;
+          draft.networkTopology??="compare";
+        }
+        redraw();box.querySelector(".ap-flow-settings").open=true;
+      });
+    if(!flow)return;
+    el(block,"small","Projektannahmen für eine gleichmäßige Spitzenlast. Die Platzzahl je Raum wird auf die aktiven Gruppen verteilt.");
+    const number=(parent,item,key,label,min,max)=>{
+      const field=input(parent,label,item[key],v=>{item[key]=v;changed()},true);
+      field.min=min;field.max=max;
+    };
+    for(const [key,name] of operations.slice(1)){
+      el(block,"strong",name);
+      const grid=el(block,"div",null,"ap-program-grid");
+      number(grid,flow[key],"minutes","Zeitfenster · min",1,1440);
+      number(grid,flow[key],"percent","Belegung · %",0,100);
+    }
+    el(block,"strong","Kapazitätsannahmen");
+    const grid=el(block,"div",null,"ap-program-grid");
+    number(grid,flow,"hallPerM","Flur · Pers./min je m",1,1000);
+    number(grid,flow,"doorPerM","Tür · Pers./min je m",1,1000);
+    number(grid,flow,"stairPerFlight","Treppenlauf · Pers./min",1,1000);
+    number(grid,flow,"liftPlaces","Plätze je Aufzug",1,500);
+    number(grid,flow,"liftCycleS","Umlaufzeit · s",1,3600);
+    number(grid,flow,"fallbackPlaces","Fehlende Plätze ersetzen",0,100000);
+    if(flow.resize)number(grid,flow,"maxHallMm","Aufweitung bis · mm",1000,4000);
+    el(block,"small","0 als Ersatzwert lässt Räume ohne Platzzahl offen. Gewichte und Richtungen unter „Wege zum Raum“ einstellen. Die Obergrenze betrifft nur Aufweitungen durch Personenströme.");
+    if(!catalog.sizingDefaults)return;
+    select(block,"Bauteilbemessung",[["off","Bestand der Variante prüfen"],["auto","Nach Spitzenlast dimensionieren"]],
+      flow.sizing?"auto":"off",v=>{
+        if(v==="off")delete flow.sizing;
+        else flow.sizing=structuredClone(catalog.sizingDefaults);
+        redraw();box.querySelector(".ap-flow-settings").open=true;
+      });
+    const sizes=flow.sizing;
+    if(!sizes)return;
+    const fields=el(block,"div",null,"ap-program-grid");
+    for(const [key,name] of [["doors","Türbreiten"],["stairs","Treppenräume"],["lifts","Aufzugsgruppen"],["addCore","Zusätzlicher Kern"]]){
+      select(fields,name,[["1","Mitprüfen"],["0","Beibehalten"]],sizes[key]?1:0,v=>{
+        sizes[key]=v==="1";changed();
+      });
+    }
+    number(fields,sizes,"maxDoorMm","Türbreite bis · mm",1000,3000);
+    number(fields,sizes,"singleLeafMm","Einflügelig bis · mm",900,1500);
+    number(fields,sizes,"maxFlightMm","Laufbreite bis · mm",1100,2200);
+    number(fields,sizes,"maxCarsPerCore","Aufzüge je Kern bis",1,12);
+    if(flow.resize)number(fields,sizes,"landingMm","Flur bei Kernumbau · mm",1200,4000);
+    el(block,"small","Der Durchsatz der Treppe gilt für 1.057,5 mm Laufbreite. Feste Kernlagen und Aufzugzahlen bleiben erhalten. Die Werte dienen dem Variantenvergleich.");
+  }
+  const all=()=>Array.from({length:count},(_,i)=>i);
+  const ids=()=>draft.zones.flatMap(z=>[z,...z.rooms]);
+  function id(prefix){
+    let key;
+    do{key=prefix+(++serial)}while(ids().some(o=>o.id===key));
+    return key;
+  }
+  function redraw(){render();changed()}
+  function studyPreview(node,p){
+    node.replaceChildren();
+    const mm=v=>v.toLocaleString("de-DE",{maximumFractionDigits:3});
+    const names=catalog.furnishing.items;
+    const dims=mm(p.widthMm/1000)+" × "+mm(p.depthMm/1000)+" m";
+    el(node,"strong",p.contour?fmt(p.netM2)+" lichte Raumfläche":dims+" · "+fmt(p.rectangleM2));
+    if(p.contour)el(node,"small","Außenmaße "+dims+" · Zugang an Kante "+(p.door.edge+1));
+    const ns="http://www.w3.org/2000/svg";
+    const svg=document.createElementNS(ns,"svg");
+    const w=p.widthMm,d=p.depthMm,unit=Math.max(w,d)/260;
+    const draw=(name,attr)=>{
+      const shape=document.createElementNS(ns,name);
+      for(const [k,v] of Object.entries(attr))shape.setAttribute(k,v);
+      svg.append(shape);return shape;
+    };
+    svg.setAttribute("viewBox",[-5*unit,-5*unit,w+10*unit,d+10*unit].join(" "));
+    svg.setAttribute("role","img");
+    svg.setAttribute("aria-label","Ausstattung und freie Flächen im lichten Raum");
+    const boundary=p.contour?{d:[p.contour.ring,...p.contour.holes].map(ring=>
+      "M"+ring.map(pt=>pt.join(",")).join("L")+"Z").join(" "),"fill-rule":"evenodd"}:{width:w,height:d};
+    const perimeter=props=>draw(p.contour?"path":"rect",{...boundary,...props});
+    draw("rect",{width:w,height:d,fill:"#e4e9ef"});
+    perimeter({fill:"#fff"});
+    const colors={object:"#204a6e",occupied:"#73899f",turn:"#98dec4",route:"#e0f6ee",
+      approach:"#c7ecdf",swing:"#fbd699",field:"#b5cfee"};
+    const order=["route","approach","rear","left","right","field","turn","occupied","object","swing"];
+    const labels=[];
+    for(const part of [...p.shapes].sort((a,b)=>order.indexOf(a.role)-order.indexOf(b.role))){
+      const [x,y,width,height]=part.box,role=part.role;
+      const obj=role==="object"||role==="field";
+      const shape=part.points?{points:part.points.map(pt=>pt.join(",")).join(" ")}:{x,y,width,height};
+      const rect=draw(part.points?"polygon":"rect",{...shape,fill:colors[role]||"#c7ecdf",
+        stroke:obj?"#ffffff":"#55a88e","stroke-width":(obj?1:.5)*unit,
+        "stroke-dasharray":obj?"none":3*unit+" "+2*unit});
+      if(part.type){
+        const title=document.createElementNS(ns,"title");
+        title.textContent=names[part.type].name+" · "+(part.dimensionsMm||[width,height]).map(mm).join(" × ")+" mm";rect.append(title);
+      }
+      if(obj){
+        const name=names[part.type].name;
+        if(!labels.includes(name))labels.push(name);
+        if(Math.min(width,height)>10*unit){
+          const text=draw("text",{x:x+width/2,y:y+height/2,fill:role==="field"?"#143858":"#fff",
+            "text-anchor":"middle","dominant-baseline":"central","font-size":Math.min(14*unit,height*.7,width*.7)});
+          text.textContent=labels.indexOf(name)+1;
+        }
+      }
+    }
+    perimeter({fill:"none",stroke:"#163451","stroke-width":2.5*unit});
+    const {hinge,latch,tip}=p.door;
+    const line=(a,b,color,scale)=>draw("line",{x1:a[0],y1:a[1],x2:b[0],y2:b[1],stroke:color,"stroke-width":scale*unit});
+    line(hinge,latch,"#e59620",5);
+    if(tip)line(hinge,tip,"#9f5900",2.5);
+    node.append(svg);
+    el(node,"small",labels.map((v,i)=>(i+1)+" "+v).join(" · "));
+    el(node,"small","Grün · Bewegung und Zugang   /   Orange · Tür");
+    if(p.contour)el(node,"small","Grau · außerhalb oder ausgespart. "+
+      (p.arrangement==="shifted"?"Objekte entlang des Zugangs versetzt.":"Alle dargestellten Flächen liegen innerhalb der Kontur."));
+    el(node,"small","Belegt "+fmt(p.blockedM2)+" · Bewegung "+fmt(p.clearM2)+" · Rest "+fmt(p.residualM2));
+    el(node,"small","Rangieren "+p.turnMm+" × "+p.turnMm+" mm · Zugang "+p.door.widthMm+" mm");
+    el(node,"small","Vorgabe "+fmt(p.minimumM2)+" · Bedarf je Raum "+fmt(p.requiredM2));
+    if(p.specialist)el(node,"small","Sondernutzung · Feld- und Gerätedaten am Projekt prüfen.","ap-study-alert");
+  }
+  function contourFields(parent,config){
+    const box=el(parent,"details");
+    el(box,"summary",config.contour?"Raumkontur · vorgegeben":"Raumkontur · frei");
+    const presets={
+      angle:["L-Form",[[0,0],[6200,0],[6200,3500],[3400,3500],[3400,4900],[0,4900]]],
+      court:["U-Form",[[0,0],[8000,0],[8000,6000],[5500,6000],[5500,3400],[2800,3400],[2800,6000],[0,6000]]],
+      slant:["Schräge Wände",[[0,1200],[5200,0],[5800,3800],[3600,5100],[0,4700]]],
+      column:["Raum mit Stütze",[[0,0],[7200,0],[7200,5400],[0,5400]],[[[3600,2100],[4000,2100],[4000,2500],[3600,2500]]]],
+      custom:["Eigenes Polygon",[[0,0],[6000,0],[6000,5000],[0,5000]]]
+    };
+    const choices=[["","Keine feste Kontur"],...Object.entries(presets).map(([id,r])=>[id,r[0]])];
+    const form=select(box,"Form auswählen",choices,config.contour?"custom":"",key=>{
+      if(!key)delete config.contour;
+      else{
+        const [,ring,holes=[]]=presets[key];
+        config.contour=structuredClone({ring,holes});
+      }
+      update();changed();
+    });
+    const edit=el(box,"div",null,"ap-contour");
+    const format=ring=>ring.map(pt=>pt.join(" ")).join(", ");
+    const parse=txt=>txt.split(",").map(pair=>pair.trim().split(/\s+/).map(v=>/^-?\d+$/.test(v)?Number(v):null));
+    function update(){
+      edit.replaceChildren();
+      const c=config.contour;
+      box.querySelector("summary").textContent=c?"Raumkontur · vorgegeben":"Raumkontur · frei";
+      if(!c)return;
+      el(edit,"small","Lichte Eckpunkte in mm. Je Punkt x und y durch Leerzeichen trennen, zwischen Punkten ein Komma setzen.");
+      const outline=el(el(edit,"label","Außenring"),"textarea");
+      outline.rows=3;outline.value=format(c.ring);
+      outline.oninput=()=>{c.ring=parse(outline.value);form.value="custom";changed()};
+      const holes=el(el(edit,"label","Aussparungen · eine pro Zeile"),"textarea");
+      holes.rows=2;holes.value=(c.holes||[]).map(format).join("\n");
+      holes.placeholder="z. B. 500 500, 900 500, 900 900, 500 900";
+      holes.oninput=()=>{c.holes=holes.value.split("\n").filter(l=>l.trim()).map(parse);form.value="custom";changed()};
+      const fields=el(edit,"div",null,"ap-program-grid");
+      const edge=input(fields,"Türkante ab 1",c.entry?c.entry.edge+1:"",v=>{
+        if(v==null)delete c.entry;
+        else c.entry={edge:v-1,offsetMm:offset.valueAsNumber||0};
+        offset.disabled=!c.entry;changed();
+      },true);
+      edge.placeholder="Automatisch";edge.min="1";
+      const offset=input(fields,"Versatz · mm",c.entry?.offsetMm??0,v=>{
+        if(c.entry)c.entry.offsetMm=v;
+        changed();
+      },true);
+      offset.disabled=!c.entry;
+      el(edit,"small","Kante 1 führt vom ersten zum zweiten Punkt. Der Versatz beginnt am Kantenanfang und endet an der ersten Öffnungskante.");
+    }
+    update();
+  }
+  function equipmentFields(parent,r){
+    const catalogData=catalog.furnishing;
+    const config=r.furnishing;
+    const kit=config?.kit||r.kitHint||catalogData.profiles[r.profile];
+    const example=catalogData.kits[kit];
+    const refresh=()=>{render(r.id);changed()};
+    select(parent,"Raumgröße",[["manual","Flächenvorgabe"],["auto","Ausstattung und Freiraum"]],
+      config?"auto":"manual",v=>{
+        if(v==="manual")delete r.furnishing;
+        else r.furnishing={kit};
+        refresh();
+      });
+    if(!config)return;
+    select(parent,"Ausstattung",Object.entries(catalogData.kits).map(([k,v])=>[k,v.name]),kit,v=>{
+      config.kit=v;delete config.items;refresh();
+    });
+    select(parent,"Reihenaufteilung",[["1","Breiten optimieren"],["0","Bisherige Aufteilung"]],
+      config.optimize===false?"0":"1",v=>{config.optimize=v==="1";changed()});
+    const preview=el(parent,"div",null,"ap-study");preview.dataset.study=r.id;
+    contourFields(parent,config);
+    const entries=config.items||structuredClone(example.items);
+    const update=()=>{config.items=entries;changed()};
+    function optional(container,text,object,key,trigger,placeholder){
+      const field=input(container,text,object[key],v=>{
+        if(v==null)delete object[key];else object[key]=v;
+        trigger();
+      },true);
+      field.placeholder=placeholder||"Automatisch";field.min="1";
+    }
+    const items=el(parent,"details");
+    el(items,"summary","Möbel und Maße · "+entries.length);
+    for(const [i,spec] of entries.entries()){
+      const ref=catalogData.items[spec.type];
+      const part=el(items,"div",null,"ap-study-item");
+      el(part,"strong",ref.name);
+      const grid=el(part,"div",null,"ap-program-grid");
+      optional(grid,"Breite · mm",spec,"widthMm",update,ref.widthMm);
+      optional(grid,"Tiefe · mm",spec,"depthMm",update,ref.depthMm);
+      optional(grid,"Vorne mind. · mm",spec,"frontMm",update);
+      input(grid,"Stück je Raum",spec.count??1,v=>{spec.count=v;update()},true);
+      const check=el(el(part,"label","Anzahl aus Plätzen","ap-study-check"),"input");
+      check.type="checkbox";check.checked=!!spec.places;
+      check.onchange=()=>{spec.places=check.checked;update()};
+      if(entries.length>1)button(part,"Objekt entfernen",()=>{entries.splice(i,1);config.items=entries;refresh()});
+    }
+    el(items,"small","Bei aktivierter Platzbindung ersetzt die positive Platzzahl die Stückzahl.");
+    const pick=select(items,"Weiteres Objekt",Object.entries(catalogData.items).map(([k,v])=>[k,v.name]),"wardrobe");
+    button(items,"Objekt ergänzen",()=>{entries.push({type:pick.value,count:1});config.items=entries;refresh()}).disabled=entries.length>=24;
+    if(config.items)button(items,"Vorlagenmaße wiederherstellen",()=>{delete config.items;refresh()});
+    const limits=el(parent,"details");
+    el(limits,"summary","Zugang und verfügbare Maße");
+    const fields=el(limits,"div",null,"ap-program-grid");
+    select(fields,"Türseite",[["auto","Automatisch"],["left","Links"],["right","Rechts"],["top","Oben"],["bottom","Unten"]],
+      config.doorSide||"auto",v=>{config.doorSide=v;changed()});
+    select(fields,"Öffnung",[["","Automatisch"],["out","Nach außen"],["in","Nach innen"],["slide","Schiebetür"],["open","Offen"]],
+      config.swing||"",v=>{if(v)config.swing=v;else delete config.swing;changed()});
+    optional(fields,"Zugang licht · mm",config,"doorWidthMm",changed);
+    select(fields,"Spiegelung",[["0","Aus"],["1","Ein"]],config.mirror?1:0,v=>{config.mirror=v==="1";changed()});
+    optional(fields,"Max. Breite · mm",config,"limitWidthMm",changed,"Frei");
+    optional(fields,"Max. Tiefe · mm",config,"limitDepthMm",changed,"Frei");
+    el(limits,"small","Lichte Innenmaße. Außenliegende Türflächen und der Einbau in den Grundriss bleiben zu prüfen.");
+    el(parent,"small","Der höhere Wert aus Flächenvorgabe und Raumstudie zählt. Maße der Vorlage sind Annahmen.");
+  }
+  function remove(items,index){
+    const [item]=items.splice(index,1);
+    const removed=new Set([item,...(item.rooms||[])].map(v=>v.id));
+    draft.relations=draft.relations.filter(r=>!removed.has(r.from)&&!removed.has(r.to));
+    active=Math.min(active,draft.zones.length-1);
+    redraw();
+  }
+  const groupNames=()=>new Set(draft.zones.flatMap(z=>z.rooms.filter(r=>(r.scope||"indoor")==="indoor")
+    .flatMap(r=>r.routes?.map(d=>d.group)||["Nutzung"])).filter(Boolean));
+  function addAccess(rule){
+    draft.accessRules??=[];
+    draft.accessRules.push(rule);
+    draft.adaptHall=draft.optimizeNetwork=true;
+    draft.networkTopology??="compare";
+    redraw();box.querySelector(".ap-permissions").open=true;
+  }
+  function permissionFields(parent){
+    const block=el(parent,"details",null,"ap-permissions");
+    const refresh=()=>{
+      block.replaceChildren();
+      const rules=draft.accessRules||[],groups=[...groupNames()];
+      const targets={room:[],zone:[]};
+      for(const z of draft.zones){
+        const rooms=z.rooms.filter(r=>(r.scope||"indoor")==="indoor");
+        if(rooms.length)targets.zone.push([z.id,z.name]);
+        for(const r of rooms)targets.room.push([r.id,z.name+" · "+r.name]);
+      }
+      el(block,"summary","Zugangsberechtigungen · "+rules.length+" Regeln");
+      el(block,"small","Ohne Regel ist der Zugang frei. „Nur zulassen“ erlaubt die gewählten Gruppen am selben Zugang. Sperren haben Vorrang.");
+      for(const [i,r] of rules.entries()){
+        el(block,"strong","Zugang "+(i+1));
+        const grid=el(block,"div",null,"ap-program-grid");
+        const kinds=Object.entries(resources).filter(([k])=>k===r.kind||k!=="segment"&&(!targets[k]||targets[k].length));
+        select(grid,"Zugangstyp",kinds,r.kind,v=>{
+          r.kind=v;r.target=targets[v]?.[0][0]??1;r.level=v==="entry"?0:-1;refresh();changed();
+        });
+        if(targets[r.kind]){
+          const options=[...targets[r.kind]];
+          if(!options.some(([id])=>id===r.target))options.unshift([r.target,r.target+" · fehlt"]);
+          select(grid,"Ziel",options,r.target,v=>{r.target=v;changed()});
+        }else if(r.kind==="segment"){
+          for(const [j,p] of r.target.entries())for(const [k,v] of p.entries()){
+            const field=input(grid,(k?"Y":"X")+(j+1)+" · mm",v,n=>{p[k]=n;changed()},true);
+            field.removeAttribute("min");field.step="any";
+          }
+        }else{
+          const number=input(grid,["lift","stair","core"].includes(r.kind)?"Kernnummer":"Nummer",r.target,
+            v=>{r.target=v;changed()},true);
+          number.min=1;number.max=["lift","stair","core"].includes(r.kind)?8:120;
+        }
+        if(r.kind!=="entry")select(grid,"Geschoss",[[-1,"Alle"],...all().map(n=>[n,floor(n)])],r.level??-1,
+          v=>{r.level=Number(v);changed()});
+        const choices=groups.map(g=>[g,g]);
+        if(r.group&&!groups.includes(r.group))choices.unshift([r.group,r.group+" · fehlt"]);
+        if(r.effect!=="only")choices.unshift(["","Alle Gruppen"]);
+        select(grid,"Berechtigung",[["deny","Sperren"],["only","Nur zulassen"]],r.effect||"deny",v=>{
+          r.effect=v;if(v==="only"&&!r.group)r.group=groups[0];refresh();changed();
+        });
+        select(grid,"Betroffene Gruppe",choices,r.group||"",v=>{if(v)r.group=v;else delete r.group;changed()});
+        select(grid,"Gültigkeit",operations,r.state||"both",v=>{r.state=v;changed()});
+        button(block,"Zugangsregel entfernen",()=>{
+          rules.splice(i,1);
+          if(!rules.length)delete draft.accessRules;
+          redraw();box.querySelector(".ap-permissions").open=true;
+        });
+      }
+      if(rules.length<64)button(block,"+ Zugangsregel",()=>addAccess({kind:"entry",target:1,level:0,effect:"deny",state:"reduced"}));
+      el(block,"small","Für einen Teil des Flurs eine Sperrlinie in der Vorschau zeichnen. Nummern beziehen sich auf die jeweilige Variante, Bereiche und Räume behalten ihre Kennung.");
+    };
+    block.addEventListener("toggle",()=>{if(block.open)refresh()});
+    block.addEventListener("vp-groups",refresh);
+    refresh();
+  }
+  function separationFields(parent){
+    const block=el(parent,"details",null,"ap-separation");
+    const refresh=()=>{
+      block.replaceChildren();
+      const rules=draft.trafficRules||[];
+      el(block,"summary","Verkehrswege trennen · "+rules.length+" Regeln");
+      el(block,"small","Gruppen unter „Wege zum Raum“ anlegen. Regeln gelten für alle Innenraumziele der beiden Gruppen.");
+      const names=groupNames();
+      const groups=Array.from(names,g=>[g,g]);
+      for(const [i,rule] of rules.entries()){
+        const grid=el(block,"div",null,"ap-program-grid");
+        for(const [key,label] of [["first","Gruppe A"],["second","Gruppe B"]]){
+          const value=rule[key],options=names.has(value)?groups:[[value,value+" · fehlt"],...groups];
+          select(grid,label,options,value,v=>{rule[key]=v;changed()});
+        }
+        select(grid,"Trennung",Object.entries(separations),rule.kind,v=>{rule.kind=v;changed()});
+        select(grid,"Gültigkeit",operations,rule.state||"both",v=>{rule.state=v;changed()});
+        button(block,"Trennregel entfernen",()=>{
+          rules.splice(i,1);
+          if(!rules.length)delete draft.trafficRules;
+          redraw();box.querySelector(".ap-separation").open=true;
+        });
+      }
+      if(groups.length<2)el(block,"small","Mindestens zwei verschiedene Gruppen erforderlich.");
+      else if(rules.length<64)button(block,"+ Trennregel",()=>{
+        draft.trafficRules??=[];
+        draft.trafficRules.push({first:groups[0][0],second:groups[1][0],kind:"network",state:"both"});
+        draft.adaptHall=draft.optimizeNetwork=true;
+        draft.networkTopology??="compare";
+        redraw();box.querySelector(".ap-separation").open=true;
+      });
+      el(block,"small","Kreuzungsfreie Wege dürfen im selben Flur liegen, wenn sich ihre Wegbreiten nicht überlagern. Getrennte Flurnetze brauchen eigene Flurflächen.");
+    };
+    block.addEventListener("toggle",()=>{if(block.open)refresh()});
+    block.addEventListener("vp-groups",refresh);
+    refresh();
+  }
+  function routeFields(parent,room){
+    const block=el(parent,"details",null,"ap-routes");
+    const groupsChanged=()=>box.querySelectorAll(".ap-separation,.ap-permissions")
+      .forEach(b=>b.dispatchEvent(new Event("vp-groups")));
+    function refresh(){
+      block.replaceChildren();
+      el(block,"summary","Wege zum Raum · "+(room.routes?.map(r=>r.group).join(", ")||"Nutzung"));
+      el(block,"small","0 erlaubt automatische Wahl. Nummern ab 1 legen Eingang und Kern für diesen Weg fest. Der Kern gilt bei Geschosswechseln.");
+      for(const [i,d] of (room.routes||[]).entries()){
+        const grid=el(block,"div",null,"ap-program-grid");
+        const group=input(grid,"Nutzergruppe",d.group,v=>{d.group=v;changed()});
+        group.onchange=()=>{block.querySelector("summary").textContent="Wege zum Raum · "+room.routes.map(r=>r.group).join(", ");groupsChanged()};
+        select(grid,"Betrieb",[["both","Beide"],["normal","Normalbetrieb"],["reduced","Reduziert"]],
+          d.state||"both",v=>{d.state=v;changed()});
+        select(grid,"Wegart",[["main","Hauptweg"],["secondary","Nebenweg"]],d.path||"main",v=>{d.path=v;changed()});
+        select(grid,"Geschosswechsel",[["auto","Automatisch"],["lift","Nur Aufzug"],["stair","Nur Treppe"]],
+          d.via||"auto",v=>{d.via=v;changed()});
+        input(grid,"Eingang im EG",d.entry??0,v=>{d.entry=v;changed()},true);
+        input(grid,"Kernnummer",d.core??0,v=>{d.core=v;changed()},true).max=8;
+        if(draft.flow){
+          select(grid,"Richtung",[["in","Zum Raum"],["out","Zum Ausgang"]],d.direction||"in",
+            v=>{d.direction=v;changed()});
+          const weight=input(grid,"Relatives Gewicht",d.weight??1,v=>{d.weight=v;changed()},true);
+          weight.min=1;weight.max=10000;
+        }
+        button(grid,"Weg entfernen",()=>{
+          room.routes.splice(i,1);
+          if(!room.routes.length)delete room.routes;
+          refresh();groupsChanged();changed();
+        });
+      }
+      if(!room.routes)el(block,"small","Standardmäßig ein Hauptweg in beiden Betriebszuständen.");
+      const suggested=catalog.trafficGroups?.[room.profile]?.filter(g=>!room.routes?.some(d=>d.group===g));
+      if(suggested?.length&&!(room.routes?.length>=8)){
+        select(block,"Gruppe aus Profil ergänzen",[["","Auswählen …"],...suggested.map(g=>[g,g])],"",v=>{
+          if(!v)return;
+          room.routes??=[];room.routes.push({group:v});refresh();groupsChanged();changed();
+        });
+      }
+      if(!(room.routes?.length>=8))button(block,"+ Nutzergruppe",()=>{
+        room.routes??=[];
+        let index=1;
+        while(room.routes.some(r=>r.group==="Gruppe "+index))index++;
+        room.routes.push({group:"Gruppe "+index});refresh();groupsChanged();changed();
+      });
+    }
+    refresh();
+  }
+  function setBackFields(parent){
+    const block=el(parent,"details",null,"ap-setbacks");
+    function refresh(){
+      block.replaceChildren();
+      el(block,"summary","Sockel und Staffelgeschosse · "+(draft.setbacks?.length||0)+" Rücksprünge");
+      el(block,"small","Alle Maße gelten umlaufend ab der EG-Kontur. Geschosse und Abstände müssen aufsteigend sein. Erschließung mittig oder automatisch wählen.");
+      for(const [i,s] of (draft.setbacks||[]).entries()){
+        const fields=el(block,"div",null,"ap-program-grid");
+        select(fields,"Ab Geschoss",all().slice(1).map(k=>[k,floor(k)]),s.fromLevel,v=>{s.fromLevel=Number(v);changed()});
+        input(fields,"Rücksprung in mm",s.insetMm,v=>{s.insetMm=v;changed()},true);
+        button(block,"Rücksprung entfernen",()=>{
+          draft.setbacks.splice(i,1);
+          if(!draft.setbacks.length)delete draft.setbacks;
+          refresh();changed();
+        });
+      }
+      const last=draft.setbacks?.at(-1);
+      if((draft.setbacks?.length||0)<12&&(last?.fromLevel||0)<count-1){
+        button(block,"+ Rücksprung",()=>{
+          draft.setbacks??=[];
+          draft.setbacks.push({fromLevel:(last?.fromLevel||0)+1,insetMm:(last?.insetMm||0)+1000});
+          refresh();changed();
+        });
+      }
+    }
+    refresh();
+  }
+  function networkSummary(parent,data){
+    const block=el(parent,"details",null,"ap-access-network");
+    const methods={...topologies,reference:"Ausgangsvariante",cores:"Kernlage angepasst",branch:"Neuer Abzweig",
+      local:"Örtliche Aufweitung",combined:"Geschosse kombiniert",approach:"Raumzugang angepasst"};
+    el(block,"summary","Erschließungsnetz · "+(methods[data.method]||"Variante"));
+    if(data.comparedTopologies){
+      const names=data.comparedTopologies.map(key=>topologies[key]).join(", ");
+      el(block,"small",names?"Im Vergleich · "+names:"Keine weitere Netzform in der Auswahl");
+    }
+    const saved=data.circulationSavedM2;
+    el(block,"small",data.alternatives+" Netzalternativen geprüft · "+
+      (saved===0?"gleiche Flurfläche":fmt(Math.abs(saved))+(saved>0?" weniger":" mehr")+" Flurfläche")+
+      " gegenüber dem Ausgangsentwurf");
+    el(block,"small","Gewichtete Weglänge · "+data.meanM.toLocaleString("de-DE")+" m · zuvor "+
+      data.referenceMeanM.toLocaleString("de-DE")+" m");
+    for(const s of data.sections){
+      el(block,"div",s.levels.map(floor).join(", "));
+      el(block,"small","Flurachse "+s.axisMm+" mm"+(s.axisMm!==s.landingMm?" · am Kern "+s.landingMm+" mm":"")+
+        (s.branches?" · Abzweige "+s.branches:"")+(s.insetMm?" · Rücksprung "+s.insetMm+" mm":""));
+      if(s.components){
+        el(block,"small",topologies[s.topology]+" · geprüft mit "+s.passageMm+" mm Wegbreite");
+        for(const [i,c] of s.components.entries()){
+          const access=s.levels.includes(0)?(c.entries===1?" · Eingang "+(i+1):" · "+c.entries+" Eingänge"):"";
+          el(block,"small",c.cores.join(", ")+access+" · "+c.units+(c.units===1?" Einheit":" Einheiten")+
+            (c.loops?" · "+c.loops+(c.loops===1?" Rundweg":" Rundwege"):"")+
+            (c.courts?" um "+c.courts+(c.courts===1?" Hof":" Höfe"):""));
+        }
+      }
+    }
+  }
+  function trafficSummary(parent,info){
+    const block=el(parent,"div",null,"ap-traffic-report");
+    el(block,"strong",info.pending?info.pending+" Trennregeln offen":"Verkehrstrennung");
+    const status={separate:"getrennt",open:"Weg fehlt",inactive:"nicht gleichzeitig aktiv oder ohne Kernwechsel"};
+    for(const c of info.checks){
+      const conflict={entry:"gemeinsamer Eingang "+c.entry,core:"gemeinsamer Kern "+c.core,
+        hall:"gemeinsamer Flur "+c.hall,unit:"gleiche Einheit "+c.unit,
+        crossing:"Überlagerung der Wege · Abstand "+c.distanceMm+" von "+c.requiredMm+" mm"};
+      const note=status[c.status]||conflict[c.reason];
+      el(block,"small",c.first+" ↔ "+c.second+" · "+separations[c.kind]+" · "+note+
+        (c.level==null?"":" · "+floor(c.level)));
+    }
+    if(!info.checks.length)el(block,"small","Keine Trennregel für diesen Betrieb.");
+    for(const g of info.groups)el(block,"small",g.group+" · "+
+      (g.entries.length?"Eingang "+g.entries.join(", "):"kein erreichbares Ziel")+
+      (g.cores.length?" · "+g.cores.join(", "):""));
+  }
+  function flowSummary(parent,flow){
+    const block=el(parent,"div",null,"ap-flow-report");
+    const fmt=v=>v.toLocaleString("de-DE",{maximumFractionDigits:2});
+    el(block,"strong",fmt(flow.people)+" Personen in "+flow.minutes+" min");
+    el(block,"small",fmt(flow.arrivals)+" zum Raum · "+fmt(flow.departures)+" zum Ausgang · "+
+      fmt(flow.unserved)+" ohne Weg");
+    if(flow.unknownRooms)el(block,"small",flow.unknownRooms+" Räume ohne Platzzahl · Last unvollständig");
+    if(flow.assumedRooms)el(block,"small",flow.assumedRooms+" Räume mit Ersatzwert");
+    if(flow.unsampledPaths)el(block,"small",flow.unsampledPaths+" Teilwege ohne messbaren Querschnitt");
+    el(block,"small",flow.overloaded+" von "+flow.checked+" Messstellen überlastet");
+    if(flow.neededClearMm)el(block,"small","Rechnerischer Flurbedarf aus Spitzenlast · bis "+fmt(flow.neededClearMm)+" mm licht");
+    const names={hall:"Flur",room:"Raumtür",door:"Tür",lift:"Aufzüge",stair:"Treppenlauf"};
+    const title=r=>r.kind==="hall"?"Flur "+r.hall:r.entry?"Eingang "+r.entry:names[r.kind]+" "+r.owner;
+    for(const kind of Object.keys(names)){
+      const rows=flow.elements.filter(r=>r.kind===kind);
+      if(!rows.length)continue;
+      const details=el(block,"details");
+      el(details,"summary",names[kind]+" · Spitze "+fmt(rows[0].percent)+" %");
+      for(const r of rows.slice(0,12)){
+        el(details,"small",(r.level>=0?floor(r.level)+" · ":"")+title(r)+" · "+
+          fmt(r.perMinute)+" von "+fmt(r.capacity)+" Pers./min"+
+          (r.clearMm?" · "+fmt(r.clearMm)+" mm licht, Bedarf "+fmt(r.neededMm)+" mm":"")+
+          (r.flightMm?" · "+fmt(r.flightMm)+" mm Laufbreite, Bedarf "+fmt(r.neededFlightMm)+" mm":"")+
+          (r.leaves===2?" · zweiflügelig":"")+
+          (r.cars?" · "+r.cars+" Kabinen, Bedarf "+r.neededCars:""));
+      }
+      if(rows.length>12||flow.partial)el(details,"small","Auszug der stärksten Belastungen.");
+    }
+  }
+  function routeSummary(parent,data){
+    const section=el(parent,"div",null,"ap-building-routes");
+    el(section,"div","Vom Gebäudeeingang "+(data.target==="unit"?"bis zur Einheit":"bis zur Raumtür"));
+    const names=new Map(draft.zones.flatMap(z=>z.rooms.map(r=>[r.id,r.name])));
+    const reasons={entrance:"Eingang fehlt",unitDoor:"Einheitstür fehlt oder ist zu schmal",
+      hall:"Gemeinsamen Flur und Türen prüfen",vertical:"Geschosswechsel oder Zuweg offen",
+      lift:"Aufzug oder Zuweg offen",stepFree:"Treppe widerspricht stufenlosem Weg",
+      roomDoor:"Raumtür fehlt oder ist zu schmal",room:"Raumzuschnitt fehlt",
+      unassigned:"Einheit fehlt",privateHall:"Flur in der Einheit prüfen",core:"Vorgegebener Kern nicht erreichbar",
+      access:"Zugang gesperrt · kein zulässiger Ersatzweg"};
+    const mode=select(section,"Betriebszustand",[["normal","Normalbetrieb"],["reduced","Reduzierter Betrieb"]],
+      trafficMode,()=>show());
+    const list=el(section,"div");
+    function show(){
+      const state=data.states[mode.value];
+      trafficMode=mode.value;
+      showTraffic?.(state.traffic,mode.value,state.access,state.flow);
+      list.replaceChildren();
+      el(list,"div",state.reached+" von "+state.expected+" Wegen messbar · "+state.pendingRequired+" Pflichtwege offen");
+      if(state.traffic&&draft.trafficRules?.length)trafficSummary(list,state.traffic);
+      if(state.flow)flowSummary(list,state.flow);
+      if(state.access){
+        const block=el(list,"div",null,"ap-access-report");
+        el(block,"strong",state.access.rerouted+" Wege umgeleitet · "+state.access.blocked+" gesperrt");
+        if(data.unmatchedAccessRules?.length)
+          el(block,"small","Kein Ziel für Zugangsregel "+data.unmatchedAccessRules.join(", ")+". Nummer oder Lage prüfen.");
+        for(const row of state.access.groups){
+          const loads=row.loads.map(x=>(x.kind==="entry"?"Eingang ":"")+x.target+
+            " · "+x.paths+" Wege"+(x.places?" für "+x.places+" Zielplätze":""));
+          el(block,"small",row.group+" · "+(loads.join(" / ")||"kein erreichbares Ziel"));
+          if(row.rerouted)el(block,"small",row.rerouted+" Umleitungen · "+row.extraM.toLocaleString("de-DE")+" m Mehrweg insgesamt");
+          if(row.restrictedBy.length)el(block,"small","Einschränkungen durch Regel "+row.restrictedBy.join(", "));
+        }
+        el(block,"small","Vergleich mit demselben Entwurf ohne Zugangssperren. Zielplätze zählen je Weg.");
+      }
+      for(const r of state.groups){
+        const detail=el(list,"details");
+        el(detail,"summary",r.group+" · "+(r.path==="main"?"Hauptweg":"Nebenweg")+" · "+r.reached+"/"+r.expected);
+        if(r.places)el(detail,"small",r.reachedPlaces+" von "+r.places+" Zielplätzen erreichbar");
+        if(r.longest){
+          const d=r.longest;
+          el(detail,"small","Ø "+r.meanM.toLocaleString("de-DE")+" m · längster Weg "+r.longestM.toLocaleString("de-DE")+" m");
+          el(detail,"small","Eingang "+d.entry+(d.via?" → "+(d.via==="lift"?"Aufzug ":"Treppe ")+d.core:"")+
+            (d.transfers?" · Umstiege "+d.transfers:"")+" → "+floor(d.level)+" · "+d.unit+" · "+names.get(d.room));
+        }
+        for(const [reason,num] of Object.entries(r.reasons)){
+          const d=r.examples.find(item=>item.reason===reason);
+          el(detail,"small",num+" × "+reasons[reason]+(d?" · z. B. "+floor(d.level)+" "+(d.unit||"")+" "+names.get(d.room):""));
+        }
+      }
+    }
+    show();
+    const {stair,lift}=data.continuity;
+    el(section,"small","Flurachsmaß "+data.hallAxisMm+" mm · horizontale Weglängen ohne Treppenlauf und Aufzugfahrt");
+    if(stair.expected||lift.expected)el(section,"small","Übereinanderliegende Geschossübergänge · Treppen "+
+      stair.linked+"/"+stair.expected+" · Aufzüge "+lift.linked+"/"+lift.expected);
+  }
+  function render(openId){
+    box.replaceChildren();
+    const locked=draft.zones.some(zone=>zone.rooms.some(r=>r.locked));
+    const templates=row(box);
+    const programs=[...catalog.templates,...(catalog.trafficTemplates||[]),...(catalog.accessTemplates||[]),
+      ...(catalog.flowTemplate?[catalog.flowTemplate]:[]),...(catalog.sizingTemplate?[catalog.sizingTemplate]:[])];
+    const preset=select(templates,"Programm starten",[["","Vorlage oder Kategorie …"],
+      ...programs.map((t,i)=>[i,t.name]),
+      ...catalog.categories.map(c=>[c.id,c.id+" · "+c.name+" · leer"])],"");
+    const load=button(templates,"Laden",()=>{
+      previous=draft;
+      const category=catalog.categories.find(c=>c.id===preset.value);
+      draft=category?{schema:"vp-room-program/1",catalogVersion:catalog.version,count,
+        zones:[{id:"Z1",name:category.name,category:category.id,levels:all(),copies:1,
+          accessibility:"standard",rooms:[]}],relations:[]}
+        :structuredClone(programs[preset.value].program);
+      active=0;redraw();
+    });
+    load.disabled=true;
+    preset.onchange=()=>{load.disabled=locked||!preset.value};
+    if(previous)button(box,"Vorheriges Programm",()=>{draft=previous;previous=null;active=0;redraw()}).disabled=locked;
+    if(locked)el(box,"small","Zum Ersetzen des Programms zuerst alle Positionen entsperren.");
+    const seedRow=row(box);
+    input(seedRow,"Startwert",draft.seed??0,v=>{draft.seed=v;changed()},true);
+    button(seedRow,"Variieren",()=>{draft.seed=((draft.seed||0)+1)%2147483648;redraw()});
+    const hallSetting=select(box,"Gemeinsamer Flur",[["fixed","Achsmaß beibehalten"],["adapt","Breitere Wege mitprüfen"],
+      ["network","Erschließungsnetz optimieren"]],draft.optimizeNetwork?"network":draft.adaptHall?"adapt":"fixed",
+      v=>{
+        draft.adaptHall=v!=="fixed";draft.optimizeNetwork=v==="network";
+        if(!draft.optimizeNetwork)delete draft.networkTopology;
+        redraw();
+      });
+    const controlled=draft.trafficRules?.length||draft.accessRules?.length||draft.flow;
+    if(controlled){
+      hallSetting.disabled=true;
+      el(box,"small","Die aktiven Verkehrsregeln benötigen die Netzoptimierung.");
+    }
+    if(draft.optimizeNetwork){
+      const base=controlled?[]:[["base","Bestehende Achse optimieren"]];
+      select(box,"Flurnetz",[...base,["compare","Netzformen vergleichen"],
+        ...Object.entries(topologies)],draft.networkTopology||"base",v=>{
+          if(v==="base")delete draft.networkTopology;else draft.networkTopology=v;
+          redraw();
+        });
+      if(draft.networkTopology){
+        const sizes=[["0","Automatisch"],...Array.from({length:8},(_,i)=>[i+1,String(i+1)])];
+        select(box,"Anzahl der Kerne",sizes,coreCount,v=>{coreCount=Number(v);changed()}).disabled=pinned;
+        const notes={independent:"Je Kern ein eigener Außeneingang. Die Eingangsnummer entspricht der Kernnummer.",
+          linked:"Ein gemeinsamer Flur verbindet die Vorplätze von mindestens zwei Kernen.",
+          ring:"Geschlossener Rundweg um einen Innenhof oder einen Treppen- und Aufzugskern.",
+          compare:"Die Suche vergleicht geeignete Netze mit der bisherigen Erschließung."};
+        el(box,"small",notes[draft.networkTopology]+(pinned?" Kernpositionen sind fest vorgegeben.":""));
+      }
+    }
+    separationFields(box);
+    permissionFields(box);
+    flowFields(box);
+    if(count>1||draft.setbacks?.length)setBackFields(box);
+    const totals=el(box,"div","Flächen werden geprüft …","ap-program-total");
+    totals.setAttribute("role","status");
+    const nav=row(box);
+    const z=draft.zones[active];
+    select(nav,"Bereich",draft.zones.map((zone,i)=>[i,zone.name]),active,i=>{
+      active=Number(i);render();if(lastSummary)summary(lastSummary);if(lastResult)report(lastResult);
+    });
+    button(nav,"+ Bereich",()=>{
+      draft.zones.push({id:id("Z"),name:"Neuer Bereich",category:z.category,subtype:null,levels:[0],
+        copies:1,accessibility:"standard",rooms:[]});
+      active=draft.zones.length-1;redraw();
+    });
+    const name=input(box,"Bereichsname",z.name,v=>{z.name=v;changed()});
+    name.onchange=()=>{nav.querySelector("select").selectedOptions[0].textContent=z.name};
+    const category=catalog.categories.find(c=>c.id===z.category);
+    select(box,"Gebäudekategorie",catalog.categories.map(c=>[c.id,c.id+" · "+c.name]),z.category,v=>{
+      z.category=v;z.subtype=null;redraw();
+    });
+    select(box,"Untertyp",[["","Frei kombinierbar"],...category.subtypes.map(t=>[t.id,t.name])],z.subtype||"",
+      v=>{z.subtype=v||null;changed()});
+    const assignment=row(box);
+    input(assignment,"Einheiten je Ebene",z.copies,v=>{z.copies=v;changed()},true);
+    select(assignment,"Zugänglichkeit",[["standard","Standard"],["stepFree","Stufenlos"],["wheelchair","Rollstuhl"]],
+      z.accessibility,v=>{z.accessibility=v;changed()});
+    select(box,"Maßmodell",[["","Automatisch · "+(z.category==="K01"?"Wohnen":"Öffentlich")],
+      ["home","Wohnen"],["public","Öffentlich"]],z.accessContext||"",v=>{
+      if(v)z.accessContext=v;else delete z.accessContext;changed();
+    });
+    const storeys=el(box,"details");
+    const label=el(storeys,"summary");
+    function floorLabel(){
+      label.textContent="Geschosse · "+(z.levels.length===count&&z.levels.every(i=>i<count)?"Alle ("+count+")":
+        z.levels.map(floor).join(", ")||"Auswählen");
+    }
+    floorLabel();
+    const choices=row(storeys);
+    button(choices,"Alle",()=>{z.levels=all();redraw()});
+    button(choices,"Nur EG",()=>{z.levels=[0];redraw()});
+    if(count>1)button(choices,"Nur OG",()=>{z.levels=all().slice(1);redraw()});
+    const checks=el(storeys,"div",null,"ap-program-checks");
+    for(const i of [...new Set([...all(),...z.levels])]){
+      const wrapper=el(checks,"label");
+      const cb=el(wrapper,"input");cb.type="checkbox";cb.checked=z.levels.includes(i);
+      wrapper.append(floor(i)+(i>=count?" entfällt":""));
+      cb.onchange=()=>{
+        z.levels=cb.checked?[...z.levels,i].sort((a,b)=>a-b):z.levels.filter(j=>j!==i);
+        floorLabel();changed();
+      };
+    }
+    el(box,"strong","Raumpositionen je Einheit");
+    if(z.rooms.some(r=>!r.locked&&!r.furnishing))button(box,"Ausstattung für diesen Bereich aktivieren",()=>{
+      for(const room of z.rooms)if(!room.locked&&!room.furnishing)room.furnishing={};
+      render(z.rooms.find(r=>r.furnishing)?.id);changed();
+    });
+    if(!z.rooms.length)el(box,"small","Profil auswählen, Position hinzufügen und Flächenbedarf angeben.");
+    for(const [i,r] of z.rooms.entries()){
+      const profile=catalog.profiles.find(p=>p.id===r.profile);
+      const details=el(box,"details");details.open=r.id===openId;
+      const head=el(details,"summary");
+      const title=el(head,"span",r.name+(r.locked?" · gesperrt":""));
+      const amount=el(head,"span","", "ap-program-amount");amount.dataset.room=r.id;
+      el(details,"small",profile.id+" · "+profile.name+" · "+catalog.tasks[profile.task]+" · "+profile.goal);
+      el(details,"small","Abstimmung · "+profile.coordination);
+      input(details,"Bezeichnung",r.name,v=>{title.textContent=r.name=v;changed()});
+      const fields=el(details,"div",null,"ap-program-grid");
+      for(const [key,text] of [["quantity","Anzahl"],["capacity","Plätze je Raum"],["baseM2","Grundfläche · m²"],["perPlaceM2","Zusatz je Platz · m²"]]){
+        input(fields,text,r[key]??(key==="quantity"?1:0),v=>{r[key]=v;changed()},key.endsWith("M2")?"area":true);
+      }
+      select(fields,"Flächenart",[["indoor","Innen"],["outside","Außen"],["overlay","Überlagert"]],
+        r.scope||"indoor",v=>{r.scope=v;changed()});
+      select(fields,"Priorität",[["required","Pflicht"],["desired","Wunsch"]],
+        r.priority||"required",v=>{r.priority=v;changed()});
+      routeFields(details,r);
+      equipmentFields(details,r);
+      const source=input(details,"Quelle",r.source??"Projekteingabe",v=>{r.source=v;changed()});
+      details.addEventListener("input",e=>{
+        if(e.target!==source&&source.value==="Beispielwert")source.value=r.source="Projekteingabe";
+      });
+      const actions=row(details);
+      button(actions,"Position entfernen",()=>remove(z.rooms,i));
+      if(r.locked)for(const node of details.querySelectorAll("input,textarea,select,button"))node.disabled=true;
+      button(actions,r.locked?"Entsperren":"Sperren",()=>{
+        r.locked=!r.locked;render(r.id);changed();
+      });
+    }
+    const add=el(box,"div",null,"ap-program-add");
+    const search=input(add,"Profil suchen · alle Kategorien","",()=>filter());
+    search.placeholder="z. B. Empfang oder 02.04";
+    const profileList=select(add,"Nutzungsprofil",[],null);
+    const hint=el(add,"small");
+    const insert=button(add,"+ Position",()=>{
+      const p=catalog.profiles.find(v=>v.id===profileList.value);
+      if(!p)return;
+      const r={id:id("R"),name:p.name,profile:p.id,quantity:1,baseM2:0,source:"Projekteingabe"};
+      z.rooms.push(r);render(r.id);changed();
+      const area=box.querySelectorAll("details[open] input[type=number]")[2];
+      area?.focus();area?.select();
+    });
+    function describe(){
+      const p=catalog.profiles.find(v=>v.id===profileList.value);
+      hint.textContent=p?catalog.tasks[p.task]+" · "+p.goal:"Kein passendes Profil";
+      insert.disabled=!p;
+    }
+    function filter(){
+      const q=search.value.trim().toLocaleLowerCase("de");
+      profileList.replaceChildren();
+      for(const p of catalog.profiles){
+        if(q?!(p.category+" "+p.id+" "+p.name+" "+p.goal).toLocaleLowerCase("de").includes(q):p.category!==z.category)continue;
+        profileList.add(new Option(p.id+" · "+p.name,p.id));
+      }
+      describe();
+    }
+    profileList.onchange=describe;filter();
+    if(draft.zones.length>1)button(box,"Bereich entfernen",()=>remove(draft.zones,active)).disabled=z.rooms.some(r=>r.locked);
+    const links=el(box,"details");
+    el(links,"summary","Beziehungen · "+draft.relations.length);
+    const objects=draft.zones.flatMap(zone=>[[zone.id,zone.name],...zone.rooms.map(r=>[r.id,zone.name+" / "+r.name])]);
+    const kinds=[["near","Nähe"],["connected","Direkte Verbindung"],["apart","Trennung"],["stacked","Übereinander"]];
+    for(const [i,link] of draft.relations.entries()){
+      const title=key=>objects.find(o=>o[0]===key)?.[1];
+      el(links,"small",title(link.from)+" · "+kinds.find(k=>k[0]===link.kind)?.[1]+" · "+title(link.to));
+      button(links,"Beziehung entfernen",()=>{draft.relations.splice(i,1);redraw()});
+    }
+    if(objects.length>1){
+      const a=select(links,"Von",objects,objects[0][0]);
+      const b=select(links,"Zu",objects,objects[1][0]);
+      const k=select(links,"Anforderung",kinds,"near");
+      button(links,"+ Beziehung",()=>{draft.relations.push({from:a.value,to:b.value,kind:k.value});redraw()});
+    }
+    el(box,"small","Entwurfsstudie · Wege und Barrierefreiheit fachlich prüfen.");
+    el(box,"div",null,"ap-program-fit");
+  }
+  function summary(data){
+    lastSummary=data;
+    const total=box.querySelector(".ap-program-total");
+    if(!total)return;
+    const t=data.totals;
+    total.textContent="Gesamt "+fmt(t.indoorM2)+" innen · "+fmt(t.requiredM2)+" Pflicht · "+fmt(t.desiredM2)+" Wunsch";
+    if(t.outsideM2||t.overlayM2)el(total,"small",fmt(t.outsideM2)+" außen · "+fmt(t.overlayM2)+" überlagert");
+    if(data.furnishing)el(total,"small",data.furnishing.positions+" mit Raumstudie · "+data.furnishing.manual+" manuell");
+    const group=data.zones[active];
+    el(total,"small",draft.zones[active].name+" · "+fmt(group.perCopy.indoorM2)+" je Einheit");
+    if(data.levels.length>1){
+      const levels=el(total,"details");
+      el(levels,"summary","Bedarf je Geschoss");
+      for(const entry of data.levels)el(levels,"small",floor(entry.level)+" · "+fmt(entry.indoorM2)+" innen · "+
+        fmt(entry.requiredM2)+" Pflicht · "+fmt(entry.desiredM2)+" Wunsch");
+    }
+    for(const target of box.querySelectorAll("[data-room]")){
+      const item=group.rooms.find(r=>r.id===target.dataset.room);
+      if(item)target.textContent=fmt(item.totalM2);
+    }
+    for(const target of box.querySelectorAll("[data-study]")){
+      const layout=group.rooms.find(r=>r.id===target.dataset.study)?.layout;
+      if(!layout)continue;
+      const detail=target.closest("details");
+      const paint=()=>{if(detail.open&&!target.childNodes.length)studyPreview(target,layout)};
+      detail.ontoggle=paint;paint();
+    }
+  }
+  function report(f){
+    lastResult=f;
+    const fit=box.querySelector(".ap-program-fit"),r=f?.programReport;
+    if(!fit||!r)return;
+    fit.replaceChildren();
+    el(fit,"strong",r.roomShortfallM2?fmt(r.roomShortfallM2)+" fehlen in einzelnen Räumen":
+      r.missingM2?fmt(r.missingM2)+" fehlen im Gebäude":r.placementPending?"Raumaufteilung noch offen":"Innenflächenbedarf rechnerisch gedeckt");
+    if(r.missingM2)el(fit,"small","Davon Pflichtfläche "+fmt(r.missingRequiredM2)+" · ohne Zuordnung "+r.unassigned);
+    if(r.requestedRooms)el(fit,"small",r.placedRooms+" von "+r.requestedRooms+" Innenräumen automatisch möbliert"+
+      (r.requestedRooms>r.measuredRooms?" · "+(r.requestedRooms-r.measuredRooms)+" ohne Raumzuschnitt":""));
+    if(f.buildingMetrics)el(fit,"small","Flure im Gebäude · "+fmt(f.buildingMetrics.circulation??f.buildingMetrics.hall));
+    if(r.shiftedWalls)el(fit,"small","Verschobene Wandabschnitte im Gebäude · "+r.shiftedWalls+
+      (r.wallRecoveryM2>0?" · "+fmt(r.wallRecoveryM2)+" weniger Fehlfläche":""));
+    if(r.wallChainCount)el(fit,"small","Davon durch "+r.wallChainCount+
+      (r.wallChainCount===1?" Wandfolge":" Wandfolgen")+" · "+fmt(r.chainRecoveryM2)+" weniger Fehlfläche");
+    if(r.wallNetworkCount)el(fit,"small","Wandnetz und Flur · "+r.wallNetworkCount+
+      (r.wallNetworkCount===1?" Anpassung":" Anpassungen")+
+      (r.networkHallSavedM2?" · "+fmt(r.networkHallSavedM2)+" weniger privater Flur":"")+
+      (r.networkRecoveryM2?" · "+fmt(r.networkRecoveryM2)+" weniger Fehlfläche":""));
+    if(r.accessCheck?.expected){
+      const {expected,pending,longestM}=r.accessCheck;
+      el(fit,"small","Von der Einheitstür zur Raumtür · "+(expected-pending)+" von "+expected+" Wegen messbar"+
+        (longestM==null?"":" · längster gemessener Weg "+longestM.toLocaleString("de-DE")+" m"));
+    }
+    if(r.networkOptimization)networkSummary(fit,r.networkOptimization);
+    if(r.flowSizing){
+      const s=r.flowSizing;
+      el(fit,"small",(s.method==="local"?"Örtliche Aufweitung":"Flurachsmaß")+
+        " von "+s.fromMm+" auf "+s.targetMm+" mm · nachgemessen");
+    }
+    if(r.componentSizing){
+      const s=r.componentSizing,section=el(fit,"div",null,"ap-component-report");
+      el(section,"strong","Bauteilbemessung");
+      el(section,"small","Verbreiterte Türen im Gebäude · "+s.widened+" · davon zweiflügelig "+s.double);
+      for(const c of s.cores){
+        el(section,"small",c.core+" · Treppenraum "+c.lengthMm+" × "+c.depthMm+" mm · Lauf "+
+          c.flightMm.toLocaleString("de-DE")+" mm · "+c.cars+(c.cars===1?" Aufzug":" Aufzüge")+
+          (c.shaftMm?" · Schacht "+c.shaftMm+" × "+c.depthMm+" mm":""));
+      }
+      if(r.extraCores)el(section,"small","Zusätzliche Kerne · "+r.extraCores);
+      if(s.fixedLifts)el(section,"small","Aufzugzahl fest vorgegeben");
+    }
+    if(r.buildingRoutes)routeSummary(fit,r.buildingRoutes);
+    if(r.relationChecks?.length){
+      const links=el(fit,"details");
+      const names=new Map(draft.zones.flatMap(z=>[z,...z.rooms].map(item=>[item.id,item.name])));
+      const pending=r.relationChecks.reduce((n,row)=>n+row.pending,0);
+      el(links,"summary","Raumbeziehungen · "+r.relationChecks.length+" Vorgaben · "+pending+" Nachweise offen");
+      for(const row of r.relationChecks){
+        const label=(names.get(row.from)||row.from)+" ↔ "+(names.get(row.to)||row.to);
+        let value;
+        if(row.kind==="connected")value=row.linked+" von "+row.expected+" direkten Durchgängen";
+        else if(row.kind==="stacked")value="Mittlere Überdeckung · "+row.overlapPct.toLocaleString("de-DE")+" %";
+        else {
+          value=(row.kind==="near"?"Nähe":"Trennung")+" · "+(row.distanceM==null?"Weg offen":
+            "Ø "+row.distanceM.toLocaleString("de-DE")+" m Tür zu Tür");
+          if(row.kind==="apart")value+=" · "+row.adjacent+" mit gemeinsamer Wand";
+        }
+        el(links,"div",label);
+        el(links,"small",value+(row.pending?" · "+row.pending+" offen":""));
+      }
+      el(links,"small","Nähe und Trennung sind Entwurfsziele. Weglängen folgen der freien Flurfläche.");
+    }
+    el(fit,"small",r.candidates+" Varianten geprüft · Startwert "+r.seed+" · "+r.stop);
+    for(const floorGroup of r.schedule){
+      const details=el(fit,"details");
+      el(details,"summary",floorGroup.levels.map(floor).join(", ")+" · "+floorGroup.reserve.length+" freie Einheiten je Ebene");
+      for(const a of floorGroup.allocations){
+        const zone=draft.zones.find(z=>z.id===a.zone);
+        el(details,"small",zone.name+" "+a.copy+" · "+(a.unit||"ohne Zuordnung")+" · "+fmt(a.actualM2)+" von "+fmt(a.targetM2)+
+          (a.missingRequiredM2?" · Pflichtbedarf offen":""));
+      }
+    }
+  }
+  return {
+    reset(value,options){
+      trafficMode="normal";showTraffic=null;
+      pinned=!!options?.pins?.length;coreCount=options?.pins?.length||options?.cores||0;
+      running?.controller.abort();version++;
+      draft=value?structuredClone(value):null;catalog=previous=running=lastResult=lastSummary=null;
+      active=0;box.replaceChildren();
+    },
+    async prepare(n,kind){
+      if(running?.count===n)return running.promise;
+      if(running){version++;running.controller.abort();running=null}
+      if(catalog&&count===n)return;
+      const job=++version,controller=new AbortController();
+      const promise=(async()=>{
+        try{
+          const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({schema:"vp-floor-catalog/1",count:n,includeFurnishing:true,includeTraffic:true}),signal:controller.signal});
+          const data=await response.json();
+          if(job!==version)return;
+          if(!data.ok||!data.profiles||!data.furnishing)throw Error(data.message||"Gebäude- oder Ausstattungskatalog nicht verfügbar.");
+          if(draft&&draft.catalogVersion!==data.version)throw Error("Abweichender Katalogstand. Programm prüfen.");
+          if(draft?.furnishingVersion===data.furnishing.previousVersion){
+            for(const z of draft.zones)for(const r of z.rooms)if(r.furnishing){
+              r.furnishing={kit:r.kitHint||data.furnishing.previousProfiles[r.profile],optimize:false,...r.furnishing};
+            }
+            draft.furnishingVersion=data.furnishing.version;
+          }
+          if(draft?.furnishingVersion&&draft.furnishingVersion!==data.furnishing.version)throw Error("Abweichender Ausstattungsstand. Programm prüfen.");
+          catalog=data;count=n;
+          if(!draft)draft=structuredClone(data.templates[kind==="office"?1:kind==="mixed"&&n>1?2:0].program);
+          draft.count=n;
+          render();
+        }finally{if(job===version)running=null}
+      })();
+      running={promise,count:n,controller};return promise;
+    },
+    previewTraffic(callback){showTraffic=callback},
+    gate(level,target){
+      addAccess({kind:"segment",target,level,effect:"deny",state:trafficMode});
+    },
+    coreCount:()=>coreCount,
+    read(){
+      const active=draft.zones.some(z=>z.rooms.some(r=>r.furnishing));
+      return {...draft,furnishingVersion:active?catalog.furnishing.version:undefined};
+    },
+    clear(){
+      lastResult=lastSummary=null;
+      for(const node of box.querySelectorAll(".ap-program-fit,.ap-program-total,.ap-program-amount,.ap-study")){
+        if(node.hasAttribute("data-study"))node.closest("details").ontoggle=null;
+        node.replaceChildren();
+      }
+    },
+    issue(message){
+      for(const node of box.querySelectorAll("[data-study]")){
+        if(message.includes("("+node.dataset.study+")"))el(node,"small",message,"ap-study-alert");
+      }
+    },
+    summary,report
+  };
+}
+// The site model uses the same programme editor, including routing,
+// furnishing, accessibility, flow and component-sizing controls.
+api.roomProgram=roomProgram;
+function trafficPreview(map,svg,level,f,program){
+  const field=document.createElement("select"),legend=document.createElement("small");
+  field.setAttribute("aria-label","Wege im Grundriss");
+  field.style.maxWidth="100%";legend.setAttribute("aria-live","polite");
+  legend.style.overflowWrap="anywhere";
+  let data,access,mode,flow,marking=false,start=null;
+  const gate=document.createElement("button");
+  gate.type="button";gate.textContent="Sperrlinie zeichnen";
+  function reset(){
+    marking=false;start=null;svg.style.cursor="";
+    svg.querySelector("[data-gate-start]")?.remove();
+    gate.textContent="Sperrlinie zeichnen";
+  }
+  gate.onclick=()=>{
+    if(marking){reset();return}
+    marking=true;svg.style.cursor="crosshair";gate.textContent="Startpunkt wählen · Abbrechen";
+    svg.focus();
+  };
+  if((f.program.accessRules?.length||0)<64){
+    svg.setAttribute("tabindex","0");
+    svg.addEventListener("keydown",ev=>{if(ev.key==="Escape")reset()});
+    svg.addEventListener("click",ev=>{
+      if(!marking)return;
+      ev.preventDefault();ev.stopPropagation();
+      const xy=new DOMPoint(ev.clientX,ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
+      const point=[Math.round(xy.x),Math.round(xy.y)];
+      if(start){
+        if(start[0]===point[0]&&start[1]===point[1])return;
+        const line=[start,point];reset();program.gate(level(),line);return;
+      }
+      start=point;
+      const dot=document.createElementNS(svg.namespaceURI,"circle");
+      dot.setAttribute("cx",start[0]);dot.setAttribute("cy",start[1]);dot.setAttribute("r","200");
+      dot.setAttribute("fill","#c22232");dot.setAttribute("data-gate-start","");svg.append(dot);
+      gate.textContent="Endpunkt wählen · Abbrechen";
+    },true);
+    map.append(gate);
+  }
+  function blocked(names){
+    if(!access)return;
+    const indices=new Set(access.groups.filter(g=>names.includes(g.group)).flatMap(g=>g.restrictedBy));
+    const current=api.floor(f,level());
+    const mark=(a,b,index)=>{
+      const line=document.createElementNS(svg.namespaceURI,"path");
+      line.setAttribute("data-traffic","access-"+index);
+      line.setAttribute("d","M"+a.join(",")+"L"+b.join(","));
+      line.setAttribute("stroke","#c22232");line.setAttribute("stroke-width","4");
+      line.setAttribute("vector-effect","non-scaling-stroke");line.setAttribute("pointer-events","none");
+      svg.append(line);
+    };
+    for(const i of indices){
+      const r=f.program.accessRules[i-1];
+      if(r.level!==-1&&r.level!==level())continue;
+      if(r.kind==="segment"){mark(...r.target,i);continue}
+      if(r.kind==="hall"){
+        const hall=current.halls[r.target-1];
+        if(hall){
+          const face=document.createElementNS(svg.namespaceURI,"path");
+          face.setAttribute("data-traffic","access-"+i);
+          face.setAttribute("d",[hall.points,...(hall.holes||[])].map(ring=>
+            "M"+ring.map(p=>p.join(",")).join("L")+"Z").join(""));
+          face.setAttribute("fill","#c22232");face.setAttribute("fill-opacity","0.28");
+          face.setAttribute("fill-rule","evenodd");face.setAttribute("pointer-events","none");svg.append(face);
+        }
+        continue;
+      }
+      const doors=current.doors;
+      if(r.kind==="room"){
+        for(const d of current.roomDoors||[]){
+          if(current.rooms?.[d.room]?.programRoom===r.target&&!Object.hasOwn(d,"connectsTo"))mark(d.a,d.b,i);
+        }
+        const zone=f.program.zones.find(z=>z.rooms.some(room=>room.id===r.target));
+        if(zone?.rooms.filter(room=>room.scope==="indoor").reduce((n,room)=>n+room.quantity,0)===1){
+          for(const d of doors)if(d.kind==="unit"&&current.units.some(u=>u.id===d.owner&&u.programZone===zone.id))
+            mark(d.a,d.b,i);
+        }
+        continue;
+      }
+      const entry=doors.filter(d=>d.kind==="entry")[r.target-1];
+      for(const d of doors){
+        if((r.kind==="entry"&&d===entry)||
+           (r.kind==="unit"&&d.kind==="unit"&&d.owner==="E"+r.target)||
+           (r.kind==="zone"&&d.kind==="unit"&&current.units.some(u=>u.id===d.owner&&u.programZone===r.target))||
+           (["lift","stair"].includes(d.kind)&&(r.kind==="core"||r.kind===d.kind)&&d.owner==="K"+r.target))
+          mark(d.a,d.b,i);
+      }
+    }
+    if(svg.querySelector('[data-traffic^="access-"]'))legend.append(" · Rot gesperrt");
+  }
+  function showLoad(){
+    const rows=flow.elements.filter(row=>row.level===level()&&row.points);
+    for(const row of rows.reverse()){
+      const path=document.createElementNS(svg.namespaceURI,"path");
+      const title=document.createElementNS(svg.namespaceURI,"title");
+      title.textContent=(row.kind==="hall"?"Flur "+row.hall:"Tür "+row.owner)+" · "+
+        row.percent.toLocaleString("de-DE")+" % · "+row.perMinute.toLocaleString("de-DE")+" von "+
+        row.capacity.toLocaleString("de-DE")+" Pers./min · "+row.clearMm.toLocaleString("de-DE")+" mm licht";
+      path.setAttribute("data-traffic","flow-"+row.kind);
+      path.setAttribute("d","M"+row.points.map(p=>p.join(",")).join("L"));
+      path.setAttribute("stroke",row.overloaded?"#bf242c":row.percent>=85?"#ab5b00":"#087d71");
+      path.setAttribute("stroke-width",row.overloaded?"4":row.kind==="hall"?"2":"3");
+      path.setAttribute("vector-effect","non-scaling-stroke");
+      if(row.overloaded)path.setAttribute("stroke-dasharray","4 1");
+      path.append(title);svg.append(path);
+    }
+    if(!rows.length)legend.textContent="Keine dargestellten Messstellen auf dieser Ebene.";
+    else{
+      for(const [text,color] of [["Grün unter 85 %","#087163"],[" · Orange bis 100 %","#964a00"],
+        [" · Rot überlastet","#af2430"]]){
+        const label=document.createElement("span");label.style.color=color;label.textContent=text;legend.append(label);
+      }
+    }
+    if(flow.partial)legend.append(" · Auszug");
+  }
+  function draw(){
+    reset();
+    svg.querySelectorAll("[data-traffic]").forEach(node=>node.remove());
+    legend.replaceChildren();
+    if(!data||field.value==="")return;
+    if(field.value==="flow"){showLoad();return}
+    const single=field.value.startsWith("group-");
+    const rule=data.checks[Number(field.value)];
+    const names=single?[data.groups[Number(field.value.slice(6))].group]:[rule.first,rule.second];
+    for(const [index,name] of names.entries()){
+      const group=data.groups.find(g=>g.group.toLowerCase()===name.toLowerCase());
+      const color=index?"#9c3308":"#114ea6";
+      const label=document.createElement("span");
+      label.style.color=color;
+      const paths=group?.paths.filter(row=>row.level===level())||[];
+      label.textContent=(index?" ┄ ":"━ ")+name+(group?.partial?" (Auszug)":!paths.length?" (kein Flurweg hier)":"");
+      legend.append(label);
+      for(const row of paths){
+        const path=document.createElementNS(svg.namespaceURI,"path");
+        path.setAttribute("data-traffic",name);
+        path.setAttribute("d","M"+row.points.map(p=>p.join(",")).join("L"));
+        path.setAttribute("stroke",color);
+        path.setAttribute("stroke-width","2.5");
+        path.setAttribute("fill","none");
+        path.setAttribute("stroke-linejoin","round");
+        path.setAttribute("pointer-events","none");
+        path.setAttribute("vector-effect","non-scaling-stroke");
+        if(index)path.setAttribute("stroke-dasharray","5 3");
+        svg.append(path);
+      }
+    }
+    legend.append(" · bis zur Einheitstür");
+    if(single)blocked(names);
+  }
+  field.onchange=draw;
+  function change(info,operation,permissions,measurements){
+    const was=field.value,keep=data&&was.startsWith("group-")?data.groups[Number(was.slice(6))]?.group:null;
+    data=info;mode=operation;access=permissions;flow=measurements;
+    field.remove();legend.remove();
+    if(flow||data?.checks.length||access&&data?.groups.length){
+      field.replaceChildren(new Option("Wege ausblenden",""));
+      if(flow)field.add(new Option((mode==="normal"?"Normal":"Reduziert")+" · Auslastung Flure und Türen","flow"));
+      for(const [i,c] of data.checks.entries()){
+        field.add(new Option((mode==="normal"?"Normal":"Reduziert")+" · "+c.first+" ↔ "+c.second,i));
+      }
+      if(access||flow)for(const [i,g] of data.groups.entries())
+        field.add(new Option((mode==="normal"?"Normal":"Reduziert")+" · "+g.group,"group-"+i));
+      field.selectedIndex=1;
+      const index=data.groups.findIndex(g=>g.group===keep);
+      if(index>=0&&(access||flow))field.value="group-"+index;
+      map.insertBefore(field,svg);map.append(legend);
+    }
+    draw();
+  }
+  return {change,draw};
+}
 api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
   let selected=0,variants=[],sequence=0,controller,timer,ready="",pending,working=false,modified=false;
   const panel=document.createElement("section");
@@ -1504,7 +3168,7 @@ api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
     </div>
     <div class="ap-finishes" hidden></div>
     <output role="status"></output>
-    <section class="ap-out" hidden><div class="ap-tabs"></div><div class="ap-map"></div></section>
+    <section class="ap-out" hidden><div class="ap-tabs"></div><div class="ap-map"></div><section class="ap-placement" hidden></section></section>
   </div>`;
   host.append(panel);
   const find=s=>panel.querySelector(s),field=k=>find('[name="'+k+'"]');
@@ -1522,30 +3186,56 @@ api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
     const b=document.createElement("button");b.type="button";b.dataset.finish=key;b.textContent=name;
     b.onclick=()=>{modified=true;choose(key);edited()};pages[1].append(b);
   }
-  const dims=api.dimensions(pages[0]);
   const edited=()=>panel.dispatchEvent(new Event("vp-plan-edit",{bubbles:true}));
+  const programBox=document.createElement("section");
+  programBox.className="ap-program";pages[0].append(programBox);
+  const place=document.createElement("label");
+  place.className="ap-place-toggle";
+  place.innerHTML='<input type="checkbox" name="placeFurniture"> Räume aufteilen und möblieren';
+  pages[0].append(place);
+  const placement=find(".ap-placement");
+  let editing=0;
+  field("kind").add(new Option("Raumprogramm","program"),0);
+  const programmed=()=>field("kind").value==="program";
+  const program=roomProgram(programBox,url,()=>{modified=true;selected=0;invalidate();edited()});
+  const dims=api.dimensions(pages[0]);
+  let previousKind,previewLevel=0;
   const numbers=["target","min","max"];
   function reset(plan,kind){
     original=plan;dims.set(plan?.options);
+    field("placeFurniture").checked=!!plan?.furniture;
+    previewLevel=0;
     const o=plan?.options||{},k=o.kind||kind||"housing";
     if(!plan&&!["house","housing","mixed"].includes(k))field("balcony").value="0";
-    field("kind").value=k;
+    program.reset(plan?.program,plan?.options);
+    previousKind=k;
+    field("kind").value=plan?.program?"program":k;
     numbers.forEach((name,i)=>field(name).value=o[name]??(profiles[k]||profiles.housing)[i]);
     choose(Object.hasOwn(finishes,o.cladding)?o.cladding:"plaster",o.color);
     modified=false;selected=0;invalidate();
   }
   field("kind").onchange=()=>{
+    if(programmed())return;
+    previousKind=field("kind").value;
     field("balcony").value=["house","housing","mixed"].includes(field("kind").value)?"150":"0";
     if(profiles[field("kind").value])numbers.forEach((name,i)=>field(name).value=profiles[field("kind").value][i]);
   };
   const enabled=()=>!panel.hidden&&field("kind").value!=="shell";
   const shape=()=>fitGrid?api.fitConstruction(source(),dims.read()):source();
   function request(){
-    const {ring,path,depth,rise,count,buildup}=shape(),base=ring[0];
+    const {ring,path,depth,rise,count,buildup,holes}=shape(),base=ring[0];
     const options={...original?.options,...dims.read(),depth:depth||0,count,rise,kind:field("kind").value,buildup:buildup??original?.options?.buildup??170};
     for(const k of numbers)options[k]=Number(field(k).value);
     options.height=1400;
-    return JSON.stringify({schema:"vp-plan/1",ring:api.toLocal(ring,base),path:api.toLocal(path||[],base),options});
+    const body={schema:"vp-plan/1",ring:api.toLocal(ring,base),path:api.toLocal(path||[],base),options};
+    if(holes?.length)body.holes=holes.map(h=>api.toLocal(h,base));
+    if(field("placeFurniture").checked)body.placeFurniture=true;
+    if(programmed()){
+      for(const key of ["kind","min","target","max","mix"])delete options[key];
+      body.program=program.read();
+      if(body.program.networkTopology)options.cores=program.coreCount();
+    }
+    return JSON.stringify(body);
   }
   function show(i){
     selected=i;
@@ -1564,12 +3254,67 @@ api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
     const xs=f.outline.points.map(p=>p[0]),ys=f.outline.points.map(p=>p[1]),a=Math.min(...xs),b=Math.min(...ys);
     const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
     svg.setAttribute("viewBox",[a-600,b-600,Math.max(...xs)-a+1200,Math.max(...ys)-b+1200].join(" "));
-    svg.append(api.drawing(f));map.replaceChildren(svg);
-    out.hidden=false;status("");
+    map.replaceChildren();
+    const overlay=f.program?trafficPreview(map,svg,()=>previewLevel,f,program):null;
+    program.previewTraffic(overlay?.change);
+    function mountPlacement(){
+      api.furnitureEditor(placement,f,previewLevel,url,
+        ()=>{svg.replaceChildren(api.drawing(f,undefined,false,previewLevel));overlay?.draw()},
+        ()=>{modified=true;edited()},value=>{editing+=value?1:-1});
+    }
+    if(f.program||f.furniture){
+      const count=f.program?.count||f.options.count;
+      const levels=document.createElement("select");
+      levels.setAttribute("aria-label","Vorschau Geschoss");
+      if(previewLevel>=count)previewLevel=0;
+      for(let index=0;index<count;index++){
+        const label=index?index+". OG":"EG";
+        const zones=f.program?.zones.filter(z=>z.levels.includes(index))||[];
+        levels.add(new Option(label+(zones.length?" · "+zones.map(z=>z.name).join(", "):""),index));
+      }
+      levels.value=String(previewLevel);
+      levels.onchange=()=>{previewLevel=Number(levels.value);draw()};
+      function draw(){
+        const layer=api.drawing(f,undefined,false,previewLevel);
+        const level=api.floor(f,previewLevel);
+        for(const [index,u] of level.units.entries()){
+          const part=layer.querySelector('[data-part="room'+index+'"]');
+          if(!part)continue;
+          if(f.program&&!u.programZone)part.setAttribute("fill","#e3eaf3");
+          const title=document.createElementNS(svg.namespaceURI,"title");
+          title.textContent=u.id+" · "+u.name+" · "+u.area.toLocaleString("de-DE")+" m²";
+          part.append(title);
+          if(!u.label||level.units.length>20||f.furniture)continue;
+          const text=document.createElementNS(svg.namespaceURI,"text");
+          text.setAttribute("x",u.label[0]);text.setAttribute("y",u.label[1]);
+          text.setAttribute("text-anchor","middle");text.setAttribute("pointer-events","none");
+          text.setAttribute("font-size",Math.min(1350,(Math.max(...xs)-a)/30));
+          text.setAttribute("fill","#163a5a");text.textContent=u.id;layer.append(text);
+        }
+        svg.replaceChildren(layer);
+        overlay?.draw();
+        mountPlacement();
+      }
+      map.append(levels);draw();
+      const key=document.createElement("small");
+      key.textContent=f.furniture?"Möblierung der gemessenen Räume":"Farbe · zugeordnet   /   Grau · freie Einheit";
+      map.append(svg,key);
+    }else{
+      placement.replaceChildren();placement.hidden=true;
+      svg.append(api.drawing(f));map.append(svg);
+    }
+    if(programmed())program.report(f);
+    const limit=f.warnings?.find(s=>s.startsWith("Zeitlimit erreicht"));
+    const warning=api.review(f);
+    out.hidden=false;status([warning,limit].filter(Boolean).join(" · "),!!(limit||warning));
   }
   function invalidate(){
+    placement.replaceChildren();
     clearTimeout(timer);sequence++;controller?.abort();pending=null;ready="";out.hidden=true;status("");
-    dims.box.hidden=find(".ap-sizes").hidden=!enabled();
+    dims.box.hidden=!enabled();
+    find(".ap-sizes").hidden=!enabled()||programmed();
+    programBox.hidden=!enabled()||!programmed();
+    program.clear();
     panel.toggleAttribute("data-auto",enabled());
     panel.dispatchEvent(new Event("vp-plan-updated",{bubbles:true}));
     if(!enabled()||!panel.isConnected||panel.closest("[hidden]"))return;
@@ -1578,6 +3323,10 @@ api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
   async function calculate(){
     const job=sequence;
     try{
+      if(programmed()){
+        await program.prepare(shape().count||1,previousKind);
+        if(job!==sequence||!programmed())return false;
+      }
       const stamp=request();
       if(ready===stamp)return true;
       if(pending?.stamp===stamp)return pending.promise;
@@ -1585,6 +3334,17 @@ api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
       controller?.abort();
       controller=new AbortController();
       const promise=(async()=>{
+        if(programmed()){
+          const preview=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify(program.read()),signal:controller.signal});
+          const resolved=await preview.json();
+          if(job!==sequence||controller.signal.aborted)return false;
+          if(!resolved.ok){
+            const message=resolved.message||"Raumprogramm prüfen.";
+            program.issue(message);throw Error(message);
+          }
+          program.summary(resolved.summary);
+        }
         if(!recent.has(stamp)){
           const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:stamp,signal:controller.signal});
           const result=await response.json();
@@ -1594,7 +3354,10 @@ api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
           recent.set(stamp,result.variants);
         }
         if(job!==sequence||request()!==stamp)return false;
-        variants=recent.get(stamp);ready=stamp;
+        const cached=recent.get(stamp);
+        variants=cached[0]?.furniture?structuredClone(cached):cached;
+        if(original?.furniture)for(const variant of variants)api.restoreFurniture(variant,original);
+        ready=stamp;
         if(original&&!modified){
           const index=variants.findIndex(v=>v.perCore===original.perCore&&v.units.length===original.units.length);
           selected=index<0?0:index;
@@ -1607,7 +3370,7 @@ api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
     finally{if(job===sequence)pending=null}
   }
   async function commit(guard=()=>true){
-    if(working||!enabled())return false;
+    if(working||!enabled()||editing)return false;
     working=true;clearTimeout(timer);
     try{
       if(!await calculate()||!guard()||!enabled()||!ready||ready!==request())return false;
@@ -1621,6 +3384,6 @@ api.mount=function(host,{source,accept,url,initial,shell=false,fitGrid=false}){
   for(const k of ["input","change"])panel.addEventListener(k,e=>{e.stopPropagation();if(e.target.name){modified=true;invalidate();if(k==="change")edited()}});
   panel.addEventListener("keydown",e=>{if(e.key!=="Escape")e.stopPropagation()});
   reset(initial,shell?"shell":undefined);
-  return {panel,invalidate,reset,commit,enabled,settings:()=>dims.read(),modified:()=>modified,saved(){modified=false},destroy(){panel.remove();invalidate()}};
+  return {panel,invalidate,reset,commit,enabled,settings:()=>dims.read(),modified:()=>modified,saved(){modified=false},destroy(){panel.remove();program.reset();invalidate()}};
 };
 })(globalThis);

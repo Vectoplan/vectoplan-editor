@@ -1,0 +1,22 @@
+body .vp-site .vp-d-open{width:100%;margin-bottom:10px;justify-content:center}
+.vp-d-dialog{box-sizing:border-box;width:min(670px,94vw);max-height:88dvh;overflow:auto;overscroll-behavior:contain;
+  padding:0 20px 16px;border:1px solid #c8d4e0;border-radius:12px;background:white;color:#1b334d;
+  font:14px/1.48 system-ui,sans-serif;box-shadow:0 16px 70px #14243838;pointer-events:auto}
+.vp-d-dialog::backdrop{background:#10273d66}
+.vp-d-dialog header,.vp-d-dialog footer:not([hidden]),.vp-d-dialog .vp-d-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.vp-d-dialog header,.vp-d-dialog footer{position:sticky;background:#fff;z-index:1;padding:12px 0}
+.vp-d-dialog header{top:0;justify-content:space-between;font-size:17px;border-bottom:1px solid #d3dee8}
+.vp-d-dialog footer{bottom:0;border-top:1px solid #d3dee8}
+.vp-d-dialog button{background:#f5f8fc;color:#153a64;border:1px solid #b5c6db;border-radius:6px;padding:8px 11px;font:inherit;cursor:pointer}
+.vp-d-dialog button:disabled{opacity:.5;cursor:default}
+.vp-d-dialog button[aria-pressed=true],.vp-d-dialog button[data-apply],.vp-d-dialog button:hover:enabled{color:white;background:#154c85}
+.vp-d-dialog textarea{display:block;box-sizing:border-box;width:100%;padding:10px;margin-top:4px;
+  resize:vertical;background:#f5f8fc;color:#153a64;border:1px solid #b5c6db;border-radius:6px;font:13px/1.4 monospace}
+.vp-d-dialog p{margin:6px 0;overflow-wrap:anywhere}
+.vp-d-dialog .vp-d-meta{margin-top:16px;color:#49627b}
+.vp-d-dialog select{font:inherit;border:1px solid #b5c6db;border-radius:6px;padding:4px 8px;background:#fff;color:#153a64}
+.vp-d-dialog svg{display:block;width:100%;height:180px;background:#fafcfd;border-radius:6px;margin:6px 0 12px}
+.vp-d-dialog .vp-d-total{font-weight:650;font-size:17px}
+.vp-d-dialog .vp-d-failed,.vp-d-dialog .vp-d-open,.vp-d-dialog .vp-d-lock{padding:5px 9px;border-radius:4px;background:#edf4fc}
+.vp-d-dialog .vp-d-failed{background:#ffefeb;color:#912d21}
+.vp-d-dialog .vp-d-open{background:#fff5da;color:#764912}

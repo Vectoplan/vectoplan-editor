@@ -87,8 +87,108 @@ test("CAD physics tests the actual surfaces, including openings in a concave foo
 });
 const box={design:"box",center_mm:[1000,2000],width_mm:2000,depth_mm:4000,height_mm:3000,
   turn_deg:0,radius_mm:0,preview_base_mm:200,top_pct:100,slope_mm:0,material_ref:"concrete",preview_color:"#999999"};
+import "../static/mass_plan.js";
+test("CAD to Editor preserves one 31.5 m storey and leaves the space between frame members open", async()=>{
+  const corners=[[0,0],[2000,0],[2000,4000],[0,4000]];
+  const mesh_mm={
+    vertices:[0,31500].flatMap(y=>corners.map(([x,z])=>[x,y,z])),
+    faces:[[0,1,2,3],[7,6,5,4],[1,0,4,5],[2,1,5,6],[3,2,6,7],[0,3,7,4]]
+  };
+  const body={...box,height_mm:31500,preview_base_mm:0,role:"building",mesh_mm,
+    storeys:{count:1,rise:31500,kind:"industrial",levelIds:["floor"]},
+    mass:{usage:"industrial",construction:"steel",wall:200,grid:6000,edge:"inside",skeleton:true,openFrame:true,interior:false}};
+  const group=await buildCadScene({revision:1,storeys:[{id:"floor",elevationMm:0}],
+    bodies:[{id:"volume",storey:"floor",body}]},new AbortController().signal);
+  try{
+    const bounds=new THREE.Box3().setFromObject(group);
+    assert.ok(Math.abs(bounds.max.y-bounds.min.y-31.5)<.001);
+    const ray=new THREE.Raycaster(new THREE.Vector3(1,12,-2),new THREE.Vector3(0,0,1));
+    assert.equal(ray.intersectObject(group,true).length,0);
+  }finally{disposeCad(group)}
+});
+
+test("a rotated lobby removes collisions only on the overlapping slab and moving it restores the floor",async()=>{
+  await import(new URL("../static/vendor/polygon-clipping-0.15.7.umd.min.js",import.meta.url).href);
+  function volume(width:number,depth:number,count:number,rise:number){
+    const corners=[[0,0],[width,0],[width,depth],[0,depth]],height=count*rise;
+    return {...box,role:"building",center_mm:[width/2,depth/2],width_mm:width,depth_mm:depth,
+      preview_base_mm:0,height_mm:height,storeys:{count,rise,kind:"office"},
+      mesh_mm:{vertices:[0,height].flatMap(y=>corners.map(([x,z])=>[x,y,z])),
+        faces:[[0,1,2,3],[7,6,5,4],[1,0,4,5],[2,1,5,6],[3,2,6,7],[0,3,7,4]]}};
+  }
+  const frame={construction:"steel",wall:200,grid:6000,edge:"inside",skeleton:true,openFrame:true,interior:false};
+  const tower={...volume(12000,12000,3,3000),mass:{...frame,usage:"office"}};
+  const lobby={...volume(2000,4000,1,4000),preview_base_mm:1500,
+    mass:{...frame,usage:"industrial",program:"office",zone:"lobby",clearSpan:true}};
+  const storeys=[{id:"ground",elevationMm:0},{id:"landing",elevationMm:1800}];
+  for(const [revision,translateX] of [5000,18000].entries()){
+    const bodies=[{id:"tower",storey:"ground",body:tower},{id:"lobby",storey:"landing",body:lobby,
+      transform:{rotation:90,translateX,translateY:-5000}}];
+    const group=await buildCadScene({revision,storeys,bodies,planScale:[1,-1]},new AbortController().signal);
+    try{
+      const query=cadCollisions(group)({getBlockingBlockAabbsForAabb:()=>({blockingAabbs:[],collides:false} as any)});
+      const floor=(x:number,y:number)=>query.getBlockingBlockAabbsForAabb({
+        min:{x,y:y-.1,z:6.6},max:{x:x+.15,y:y+.1,z:6.75}
+      }).collides;
+      assert.equal(floor(7.4,4),true);
+      assert.equal(floor(7.4,7),translateX===18000);
+      assert.equal(floor(9.4,7),true);
+    }finally{disposeCad(group)}
+  }
+});
+
 const sceneData={revision:3,storeys:[{id:"floor",elevationMm:3000}],
   bodies:[{id:"a",body:box,storey:"floor",transform:{translateX:2000,translateY:-1000}}]};
+
+test("A and B use identical floor coordinates, keep the portal clear and replace physical surfaces",async()=>{
+  const globals=globalThis as any;
+  const prior=globals.VPDraft;
+  await import(new URL("../static/facade/project.js",import.meta.url).href);
+  const project=globals.VPFacadeProject;
+  const stamp="q123456789012";
+  globals.VPDraft={siteToken:()=>stamp,finish:()=>0,renderThree(){}};
+  const recipe={version:1,kind:"office",pattern:"standard",path:[[10000,0],[20000,0]],depth:8000,
+    count:1,rise:3600,stage:"technical"};
+  const feature={version:1,key:"edge",zone:"office",scope:"site_"+stamp+"_0",revision:1,recipe};
+  const bodies=[{id:"support",storey:"floor",body:{...box,feature}}];
+  const scene={version:1,basis:"basis",form:["office","standard",recipe.path,8000,1,3600,[]],
+    A:{product:{name:"Tafel",swatch:"#c89267",thicknessMm:8,widthMm:1250,heightsMm:[2500]},joint:10},
+    B:{product:{name:"Pfosten",sightMm:60},glass:32},
+    faces:[{base:[0,0,0,0,1],size:[7000,3600,900,2700],door:[1800,0,3400,2300],
+      A:[1800,2,5200,0,7000,1],B:[900,8,1800,4,5200,0,7000,2]}]};
+  const value={origin:[10000,4000],active:"A",basis:"basis",scene};
+  const key=JSON.stringify(["office","standard","V1","B1"]);
+  const raw=JSON.stringify({schema:"vp-facade-edit/1",records:[[key,value]]});
+  const rules={kind:"office",pattern:"standard",label:"V1",facadeDesign:raw};
+  const rows=[{id:"outline-"+stamp,storey:"floor",study:{rules}}];
+  const other=project.switchRows(rows,project.entries(rows)[0],"B");
+  try{
+    for(const [index,linework] of [rows,other].entries()){
+      const group=await buildCadScene({...sceneData,bodies,linework},new AbortController().signal);
+      const shells=group.children.filter(c=>c.userData.facade);
+      assert.equal(shells.length,2);
+      assert.ok(shells.every(c=>c.userData.facade.system==="AB"[index]));
+      const query=cadCollisions(group)({getBlockingBlockAabbsForAabb:()=>({blockingAabbs:[],collides:false} as any)});
+      function hit(x:number,y:number){
+        return query.getBlockingBlockAabbsForAabb({min:{x,y,z:3.85},max:{x:x+.18,y:y+.18,z:4.08}}).collides;
+      }
+      assert.equal(hit(13.2,5.4),false);
+      assert.equal(hit(13.2,6.7),true);
+      assert.equal(hit(10.3,5.4),index===0);
+      assert.equal(hit(11.25,5.4),true);
+      let disposed=0;
+      for(const shell of shells)(shell as THREE.Mesh).geometry.addEventListener("dispose",()=>disposed++);
+      disposeCad(group);
+      assert.equal(disposed,2);
+    }
+    assert.equal(rows[0].study.rules.facadeDesign,raw);
+    const changed={...recipe,count:2};
+    assert.ok(project.resolve(rows,[{feature:{...feature,recipe:changed}}])[0].error);
+    const controller=new AbortController();
+    controller.abort();
+    await assert.rejects(project.addToEditor(THREE,new THREE.Group(),rows,[{feature}],()=>[],controller.signal));
+  }finally{globals.VPDraft=prior}
+});
 
 test("CAD uses the floor datum, millimetres and north-up editing space",async()=>{
   const controller=new AbortController();

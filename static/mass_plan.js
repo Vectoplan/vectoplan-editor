@@ -49,6 +49,212 @@ function fits(s,x,y,w,h){
   return true;
 }
 const mapShape=(s,fn)=>({points:s.points.map(fn),holes:s.holes.map(r=>r.map(fn))});
+// Joined free-form buildings are derived from the source meshes on every
+// client. Never cut the editable mesh or persist a second copy of its plan.
+const rings=s=>[s.points,...s.holes];
+const polygons=shapes=>shapes.map(rings);
+const contains=(s,p)=>inside(s.points,p)&&!s.holes.some(h=>inside(h,p));
+function boundary(s,p,tolerance=.01){
+  return rings(s).some(r=>pairs(r).some(([a,b])=>{
+    const dx=b[0]-a[0],dz=b[1]-a[1],l2=dx*dx+dz*dz;
+    const t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dz)/(l2||1)));
+    return dist(p,lerp(a,b,t))<=tolerance;
+  }));
+}
+const snap=p=>p.map(x=>Math.round(x*1000)/1000);
+const mapMesh=(mesh,fn)=>({vertices:mesh.vertices.map(fn),faces:mesh.faces});
+function slices(M,mesh){
+  const bounds=M.bounds(mesh.vertices),[lo,hi]=bounds[1],cache=new Map();
+  const horizontal=new Set(mesh.vertices.map(([x,,z])=>x+","+z));
+  const prism=horizontal.size*2===mesh.vertices.length&&
+    mesh.vertices.every(([,y])=>y===lo||y===hi);
+  function at(h){
+    const y=prism?(lo+hi)/2:Math.min(hi-.01,Math.max(lo+.01,h));
+    if(!cache.has(y)){
+      if(cache.size>=256)cache.clear();
+      cache.set(y,contours(M,mesh,y).map(s=>mapShape(s,snap)));
+    }
+    return cache.get(y);
+  }
+  return {mesh,bounds,lo,hi,prism,at};
+}
+// Positive shared length counts as a connection. A corner, or the overlapping
+// bounding boxes of two rotated wings, must not create a common building.
+function sharedEdge(a,b){
+  for(const [p,q] of pairs(a)){
+    const len=dist(p,q);
+    if(len<.1)continue;
+    const u=(q[0]-p[0])/len,v=(q[1]-p[1])/len;
+    const along=r=>u*(r[0]-p[0])+v*(r[1]-p[1]);
+    const on=r=>Math.abs(u*(r[1]-p[1])-v*(r[0]-p[0]))<.05;
+    for(const [c,d] of pairs(b))if(on(c)&&on(d)){
+      const l=along(c),r=along(d);
+      if(Math.min(len,Math.max(l,r))-Math.max(0,Math.min(l,r))>.1)return true;
+    }
+  }
+  return false;
+}
+function relation(a,b,pc){
+  if(a.bounds.some(([l,r],i)=>r<b.bounds[i][0]-.05||b.bounds[i][1]<l-.05))return;
+  const lo=Math.max(a.lo,b.lo),hi=Math.min(a.hi,b.hi);
+  const levels=[(lo+hi)/2];
+  if(hi-lo>.1&&(!a.prism||!b.prism)){
+    // Include both sides of setbacks and the middle of inclined storeys.
+    const ys=[...new Set([lo,hi,...[a,b].flatMap(s=>s.mesh.vertices.map(v=>v[1]).filter(h=>h>lo&&h<hi))])].sort((x,y)=>x-y);
+    for(let i=1;i<ys.length;i+=Math.max(1,Math.ceil(ys.length/64))){
+      levels.push(ys[i-1]+.01,(ys[i-1]+ys[i])/2,ys[i]-.01);
+    }
+  }
+  let contact=false;
+  for(const y of levels){
+    const A=a.at(y),B=b.at(y);
+    if(!A.length||!B.length)continue;
+    if(pc.intersection(polygons(A),polygons(B)).some(([r])=>Math.abs(area(r))>.01))
+      return hi-lo>.05?"overlap":"contact";
+    if(hi-lo>.05&&!contact)contact=A.flatMap(rings).some(r=>B.flatMap(rings).some(s=>sharedEdge(r,s)));
+  }
+  if(contact)return "contact";
+}
+function assembly(M,entries,pc=root.polygonClipping){
+  const volumes=new Map(),components=new Map();
+  if(entries.length>1&&pc)for(const {id,m,base=0,project=p=>p} of entries){
+    if(!m?.mass||!m.mesh_mm)continue;
+    const [x,z]=project([0,0]),[x1,z1]=project([1000,0]),[x2,z2]=project([0,1000]);
+    const a=(x1-x)/1000,b=(z1-z)/1000,c=(x2-x)/1000,d=(z2-z)/1000,det=a*d-b*c;
+    if(Math.abs(det)<1e-12)continue;
+    const local=([u,y,v])=>snap([((u-x)*d-(v-z)*c)/det,y-base,((v-z)*a-(u-x)*b)/det]);
+    const s=slices(M,mapMesh(m.mesh_mm,([u,y,v])=>{
+      const [X,Z]=project([u,v]);return [X,base+y,Z];
+    }));
+    const f=m.mass;
+    const priority=f.zone==="elevator"?4:f.zone==="lobby"&&f.clearSpan?3:f.clearSpan?2:f.noFrame?1:0;
+    volumes.set(id,{...s,id,local,priority,cuts:[],links:[]});
+  }
+  // Resolve each overlap exactly once. Within a class, a smaller insert
+  // owns its footprint. Stable IDs break ties independently of render order.
+  const size=s=>s.size??=Math.round(s.at((s.lo+s.hi)/2).reduce((n,r)=>
+    n+Math.abs(area(r.points))-r.holes.reduce((v,h)=>v+Math.abs(area(h)),0),0));
+  const order=(a,b)=>b.priority-a.priority||size(a)-size(b)||(a.id<b.id?-1:1);
+  const sorted=[...volumes.values()].sort((a,b)=>a.bounds[0][0]-b.bounds[0][0]);
+  for(const [i,a] of sorted.entries())for(let j=i+1;j<sorted.length;j++){
+    const b=sorted[j];
+    if(b.bounds[0][0]>a.bounds[0][1]+.05)break;
+    const how=relation(a,b,pc);
+    if(!how)continue;
+    a.links.push(b);b.links.push(a);
+    if(how==="overlap"){
+      const [insert,host]=order(a,b)<0?[a,b]:[b,a];
+      host.cuts.push({...slices(M,mapMesh(insert.mesh,host.local)),pc});
+    }
+  }
+  function connected(id){
+    if(!volumes.has(id))return [id];
+    if(!components.has(id)){
+      const group=new Set([volumes.get(id)]);
+      for(const row of group)for(const other of row.links)group.add(other);
+      const ids=[...volumes.values()].filter(s=>group.has(s)).map(s=>s.id);
+      for(const key of ids)components.set(key,ids);
+    }
+    return components.get(id);
+  }
+  return {cuts:id=>volumes.get(id)?.cuts||[],connected};
+}
+function difference(source,active,y){
+  if(!active.length||!source.length)return source;
+  const cut=active.flatMap(s=>polygons(s.at(y)));
+  if(!cut.length)return source;
+  const result=active[0].pc.difference(polygons(source.map(s=>mapShape(s,snap))),cut);
+  const open=r=>clean(r.slice(0,-1));
+  return result.map(([r,...holes])=>({points:open(r),holes:holes.map(open).filter(r=>r.length>=3)}))
+    .filter(s=>s.points.length>=3&&Math.abs(area(s.points))>1);
+}
+// Clip the centre line of a profile to a closed mask. Intersect the actual
+// triangles, so a diagonal can leave and re-enter a concave or tapered part.
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const maskFaces=new WeakMap();
+function trimMember(M,member,cuts){
+  if(!cuts.length)return [member];
+  const {a,b}=member,dir=M.sub(b,a),ts=[0,1];
+  const active=cuts.filter(s=>s.bounds.every(([l,r],k)=>Math.max(a[k],b[k])>=l-.01&&Math.min(a[k],b[k])<=r+.01));
+  if(!active.length)return [member];
+  for(const s of active){
+    if(!maskFaces.has(s))maskFaces.set(s,s.mesh.faces.flatMap(face=>M.triangles(s.mesh,face).map(t=>{
+      const [p,q,r]=M.vertices(s.mesh,t);
+      return {p,u:M.sub(q,p),v:M.sub(r,p)};
+    })));
+    for(const {p,u,v} of maskFaces.get(s)){
+      const h=M.cross(dir,v),det=dot(u,h);
+      if(Math.abs(det)<1e-8)continue;
+      const off=M.sub(a,p),l=dot(off,h)/det;
+      if(l< -1e-7||l>1.0000001)continue;
+      const q=M.cross(off,u),r=dot(dir,q)/det;
+      if(r< -1e-7||r+l>1.0000001)continue;
+      const t=dot(v,q)/det;
+      if(t>0&&t<1)ts.push(t);
+    }
+  }
+  ts.sort((l,r)=>l-r);
+  const ranges=[];
+  for(let i=1;i<ts.length;i++){
+    const lo=ts[i-1],hi=ts[i];
+    if(hi-lo<1e-9)continue;
+    const [x,y,z]=lerp(a,b,(lo+hi)/2);
+    if(active.some(s=>y>=s.lo-.01&&y<=s.hi+.01&&s.at(y).some(shape=>
+      contains(shape,[x,z])||boundary(shape,[x,z]))))continue;
+    if(ranges.length&&lo-ranges.at(-1)[1]<1e-8)ranges.at(-1)[1]=hi;
+    else ranges.push([lo,hi]);
+  }
+  return ranges.filter(([l,r])=>(r-l)*dist(a,b)>1).map(([l,r])=>({...member,a:lerp(a,b,l),b:lerp(a,b,r)}));
+}
+function integrate(M,mesh,floors,cuts,sections,planY){
+  for(const [index,f] of floors.entries()){
+    const h=f.top-f.base,slab=Math.min(200,h/5),ceiling=f.top-slab;
+    const plan=planY>=f.base&&planY<f.top?planY:f.base+Math.min(1200,.45*h);
+    const active=cuts.filter(c=>c.hi>f.base+.01&&c.lo<f.top-.01);
+    if(!active.length)continue;
+    const atPlan=active.filter(c=>plan>=c.lo&&plan<c.hi);
+    if(atPlan.length){
+      f.sourceShapes=f.shapes;
+      f.shapes=difference(f.shapes,atPlan,plan);
+      f.labels=f.labels.filter(l=>f.shapes.some(s=>contains(s,l.at)));
+    }
+    const atTop=active.filter(c=>c.hi>ceiling+.01);
+    if(atTop.length){
+      f.plates=difference(f.plates,atTop,f.top-.1);
+      f.joints=atTop.flatMap(c=>c.at(f.top-.1));
+    }
+    if(f.members)f.members=f.members.flatMap(m=>trimMember(M,m,active));
+    // Test the footprint, not just the column axis. A column intersecting
+    // the opening by a few centimetres must not leave a thin visible sliver.
+    const touches=(r,c,lo,hi)=>{
+      if(hi<=lo)return false;
+      const bounds=box(r);
+      if(bounds.some(([l,h],i)=>l>=c.bounds[2*i][1]||h<=c.bounds[2*i][0]))return false;
+      return (c.prism?[lo]:[lo,(lo+hi)/2,hi]).some(y=>{
+        const masks=c.at(y);
+        return masks.length&&c.pc.intersection([r],polygons(masks)).length;
+      });
+    };
+    f.posts=[];
+    f.columns.forEach((r,k)=>{
+      let spans=[[f.base,ceiling]];
+      for(const c of active){
+        if(!touches(r,c,Math.max(f.base,c.lo),Math.min(ceiling,c.hi)))continue;
+        spans=spans.flatMap(([l,u])=>[[l,Math.min(c.lo,u)],[Math.max(l,c.hi),u]].filter(([a,b])=>b-a>1));
+      }
+      if(!spans.some(([l,u])=>l<=plan&&plan<u))delete f.columns[k];
+      for(const [l,u] of spans)f.posts.push({r,base:l,height:u-l});
+    });
+    if(f.stair&&active.some(c=>touches(f.stair,c,Math.max(f.base,c.lo),Math.min(f.top,c.hi))))delete f.stair;
+    if(f.walls.length){
+      const limits=active.flatMap(c=>[Math.max(c.lo,f.base)+.01,Math.min(c.hi,f.top)-.01])
+        .map(y=>difference(contours(M,mesh,y),active.filter(c=>y>=c.lo&&y<c.hi),y));
+      const trimmed={walls:f.walls,columns:[]};
+      fitWalls(trimmed,[...sections[index],...limits,f.shapes]);
+      f.solids=trimmed.solids;
+    }
+  }
+}
 function coreFor(levels){
   if(levels.length<2||levels.some(s=>!s.length))return null;
   const smallest=levels.slice().sort((a,b)=>Math.abs(area(a[0].points))-Math.abs(area(b[0].points)))[0][0];
@@ -118,7 +324,8 @@ function partition(s,core,options,level,out,world){
           const bands=hasCore&&side>0&&start<core[0]&&end>core[0]+4200?
             [[start,core[0]],[core[0]+4200,end]]:[[start,end]];
           for(const [left,right] of bands){
-          const len=right-left,n=Math.max(1,Math.min(36,Math.floor(len/(office?3500:3200))));
+          const teaching=["classrooms","seminars","labs"].includes(options.zone);
+          const len=right-left,n=Math.max(1,Math.min(36,Math.floor(len/(teaching?7200:office?3500:3200))));
           if(len<1600)continue;
           for(let j=0;j<n;j++){
             const l=left+j*len/n,r=left+(j+1)*len/n,u=(l+r)/2;
@@ -130,7 +337,8 @@ function partition(s,core,options,level,out,world){
             const far=side<0?ext[0]:ext[1];
             if(Math.abs(far-v)<1400)continue;
             wall([l,v],[r,v],true,side);
-            const names=office?["Besprechung","Büro","Büro","Teeküche","WC","Teamraum"]:
+            const names=teaching?[options.zone==="labs"?"Fachraum":options.zone==="seminars"?"Seminarraum":"Klassenraum"]:
+              office?["Besprechung","Büro","Büro","Teeküche","WC","Teamraum"]:
               (level?["Schlafen","Bad/WC","Kind","Wohnen","Küche"]:["Wohnen","Küche","Bad/WC","Schlafen","Kind"]);
             label(names[index++%names.length],u,(v+far)/2);
           }
@@ -154,7 +362,7 @@ function partition(s,core,options,level,out,world){
       for(const [a,b] of spans(s,1,mid))if(b-a>2300)label(index?"Flur":office?"Büro":"Wohnen",hasCore?(core[0]-a>b-core[0]-4200?(a+core[0])/2:(b+core[0]+4200)/2):(a+b)/2,mid);
     }
   }
-  if(options.skeleton){
+  if(options.skeleton&&!options.clearSpan&&!options.noFrame){
     const step=options.grid,ox=(Math.ceil((x+420)/step-.5)+.5)*step,oy=(Math.ceil((y+420)/step-.5)+.5)*step;
     for(let i=ox;i<X-350;i+=step)for(let j=oy;j<Y-350;j+=step){
       if(out.columns.length>=400)break;
@@ -199,24 +407,106 @@ function skin(M,mesh,amount){
   const o=mesh.vertices[0];
   for(const f of mesh.faces){
     const points=M.vertices(mesh,f),n=M.normal(points);
-    for(let i=2;i<f.length;i++)orientation+=M.dot(M.sub(points[0],o),M.cross(M.sub(points[i-1],o),M.sub(points[i],o)));
+    for(let i=2;i<f.length;i++)orientation+=dot(M.sub(points[0],o),M.cross(M.sub(points[i-1],o),M.sub(points[i],o)));
     if(Math.abs(n[1])>.98)continue;
     const v=M.unit([n[0],0,n[2]]);
-    for(const i of f)if(!dirs[i].some(q=>M.dot(q,v)>.99999))dirs[i].push(v);
+    for(const i of f)if(!dirs[i].some(q=>dot(q,v)>.99999))dirs[i].push(v);
   }
   return {faces:mesh.faces,vertices:mesh.vertices.map((p,i)=>{
     const n=M.unit(dirs[i].reduce(M.add,[0,0,0]));
-    const den=Math.max(.5,...dirs[i].map(v=>M.dot(n,v)));
+    const den=Math.max(.5,...dirs[i].map(v=>dot(n,v)));
     return M.add(p,M.mul(n,amount*Math.sign(orientation)/den));
   })};
 }
-function generate(M,mesh,spec,options){
+// Build the perimeter and transverse binders from the same clipped stations.
+// Each end of a binder is a joint on a ring, including at a courtyard.
+function perimeter(shapes,grid,local,world){
+  const rings=[],binders=[];
+  let stations=0;
+  for(const shape of shapes){
+    const s=mapShape(shape,local),[[x,X],[z,Z]]=box(s.points);
+    const axis=X-x>=Z-z?0:1,lo=axis?z:x,len=axis?Z-z:X-x;
+    const bays=Math.max(2,Math.ceil(len/grid));
+    if(bays>240)throw Error("Für den Saal ein größeres Raster wählen.");
+    const cuts=Array.from({length:bays-1},(_,i)=>lo+len*(i+1)/bays);
+    for(const pos of cuts)for(const range of spans(s,axis,pos)){
+      binders.push(range.map(v=>world(axis?[v,pos]:[pos,v])));
+      if(binders.length>1000)throw Error("Saal in kleinere Abschnitte gliedern.");
+    }
+    for(const loop of [s.points,...s.holes]){
+      const ring=[];
+      for(const [a,b] of pairs(loop)){
+        const ts=[0,1];
+        if(Math.abs(b[axis]-a[axis])>.01)for(const cut of cuts){
+          const t=(cut-a[axis])/(b[axis]-a[axis]);
+          if(t>0&&t<1)ts.push(t);
+        }
+        ts.sort((l,r)=>l-r);
+        for(let i=1;i<ts.length;i++){
+          const start=ts[i-1],span=ts[i]-start;
+          const n=Math.max(1,Math.ceil((dist(a,b)*span-.1)/grid));
+          stations+=n;
+          if(stations>2000)throw Error("Saalumriss vereinfachen oder ein größeres Raster wählen.");
+          for(let j=0;j<n;j++)ring.push(world(lerp(a,b,start+span*j/n)));
+        }
+      }
+      rings.push(ring);
+    }
+  }
+  return {rings,binders};
+}
+function clearFrames(floors,ground,grid,local,world){
+  let below=perimeter(ground,grid,local,world),budget=28000;
+  for(const f of floors){
+    const above=perimeter(f.plates,grid,local,world);
+    const h=f.top-f.base,clear=h-Math.min(200,h/5),width=Math.min(210,clear*.12);
+    const y=f.top-h+clear-width/2,base=f.base+width/2;
+    const point=([x,z],height)=>[x,height,z];
+    f.members=[];
+    function member(kind,a,b,w){
+      if(dist(a,b)<1)return;
+      if(--budget<0)throw Error("Saal in kleinere Abschnitte gliedern oder das Raster vergrößern.");
+      f.members.push({kind,a,b,width:w});
+    }
+    for(const [section,height] of [[below,base],[above,y]])
+      for(const ring of section.rings)for(const [a,b] of pairs(ring))
+        member("ring",point(a,height),point(b,height),width);
+    // At a setback, replace a displaced post with diagonal edge members.
+    // Straight bays keep the same vertical axes on all successive levels.
+    const supports=below.rings.flat();
+    const key=p=>p.map(x=>Math.round(x*10)).join(",");
+    const exact=new Map(supports.map(p=>[key(p),p]));
+    for(const ring of above.rings)for(const [j,[a,b]] of pairs(ring).entries()){
+      const foot=exact.get(key(a));
+      if(foot){
+        member("post",point(foot,f.base),point(foot,y+width/2),width);
+        if(!(j%4))member("brace",point(foot,base),point(b,y),width*.48);
+      }else if(supports.length){
+        const nearest=supports.reduce((p,q)=>dist(q,a)<dist(p,a)?q:p);
+        member("brace",point(nearest,base),point(a,y),width*.75);
+        member("brace",point(nearest,base),point(b,y),width*.55);
+      }
+    }
+    for(const [a,b] of above.binders){
+      const length=dist(a,b),depth=Math.min(length/11,clear*.24),n=Math.max(2,Math.min(48,Math.ceil(length/3000)));
+      const upper=t=>point(lerp(a,b,t),y);
+      const lower=t=>point(lerp(a,b,t),y-depth);
+      member("binder",upper(0),upper(1),width);
+      if(depth<width)continue;
+      member("tie",lower(0),lower(1),width*.75);
+      for(const t of [0,1])member("end",upper(t),lower(t),width*.6);
+      for(let j=0;j<n;j++)member("web",(j%2?lower:upper)(j/n),(j%2?upper:lower)((j+1)/n),width*.48);
+    }
+    below=above;
+  }
+}
+function generate(M,mesh,spec,options,masks=[],planY){
   if(!Number.isInteger(spec.count)||spec.count<1||spec.count>120||mesh.faces.length*spec.count>120000||
      !Number.isFinite(options.grid)||options.grid<2500||options.grid>15000)throw Error("Geschosszahl und Stützenraster prüfen.");
   const height=M.bounds(mesh.vertices)[1][1],step=height/spec.count;
   const floors=Array.from({length:spec.count},(_,i)=>({
     base:i*step,top:(i+1)*step,shapes:contours(M,mesh,i*step+Math.min(1200,.45*step)),
-    plates:contours(M,mesh,(i+1)*step-Math.min(.1,step*.01)),walls:[],columns:[],labels:[]
+    plates:contours(M,mesh,(i+1)*step-Math.min(.1,step*.01)),walls:[],columns:[],labels:[],solids:[]
   }));
   const heights=[...new Set(mesh.vertices.map(p=>p[1]))].sort((a,b)=>a-b);
   const cuts=floors.map(f=>{
@@ -235,9 +525,14 @@ function generate(M,mesh,spec,options){
   const core=options.interior&&levels.length>1?coreFor([...levels,...cuts.flat().map(shapes=>shapes.map(s=>mapShape(s,local)))]):null;
   floors.forEach((f,i)=>{
     if(core)f.stair=rect(...core,4200,2200).map(world);
+    if(options.zone==="elevator"){
+      if(i<floors.length-1)f.plates=[];
+      return;
+    }
     for(const s of levels[i])partition(s,core,options,i,f,world);
     f.walls.forEach((w,k)=>w.key="partition"+k);
-    options.partitions?.forEach((w,k)=>{if(w.level===i)f.walls.push({...w,key:"manual"+k})});
+    if(!options.clearSpan&&!options.noFrame)
+      options.partitions?.forEach((w,k)=>{if(w.level===i)f.walls.push({...w,key:"manual"+k})});
     const settings=key=>options.partSettings?.[i+":"+key]||{};
     f.stairSettings=settings("stair0");
     if(f.stairSettings.removed)delete f.stair;
@@ -258,6 +553,9 @@ function generate(M,mesh,spec,options){
     // Keep original column indices for subsequent selections.
     f.columns.forEach((r,k)=>{if(settings("column"+k).removed)delete f.columns[k]});
   });
+  if(options.clearSpan)clearFrames(floors,cuts[0][0],options.grid,local,world);
+  if(planY!=null&&planY>=0&&planY<height)floors[Math.floor(planY/step)].shapes=contours(M,mesh,planY);
+  if(masks.length)integrate(M,mesh,floors,masks,cuts,planY);
   return floors;
 }
 // The drawn contour is one wall face. Keep it fixed and offset the other
@@ -265,6 +563,7 @@ function generate(M,mesh,spec,options){
 function wallBands(shapes,options,level=0){
   let index=0;
   return shapes.flatMap(({points,holes})=>[points,...holes].map((ring,i)=>{
+    if(options.openFrame)return {ring,inner:ring,outer:ring,open:true};
     const inside=options.edge==="inside",k=index++;
     const sign=(i?-1:1)*(inside?-1:1);
     const settings=ring.map((_,j)=>options.partSettings?.[level+":wall"+k+"-"+j]);
@@ -301,7 +600,7 @@ function glassPanels(bands,cuts){
 // The same section supplies CAD picks, opening positions and the plan symbols.
 // Keep the offset from each end at its mitre to avoid cutting the next wall.
 function facade(bands,all=false){
-  return bands.flatMap(({inner,outer,settings},ring)=>pairs(outer).map(([p,q],i)=>{
+  return bands.flatMap(({inner,outer,settings,open},ring)=>open?[]:pairs(outer).map(([p,q],i)=>{
     const j=(i+1)%outer.length,r=inner[j],s=inner[i],len=dist(p,q)||1;
     const dx=(q[0]-p[0])/len,dz=(q[1]-p[1])/len;
     const shift=v=>(v[0]-p[0])*dx+(v[1]-p[1])*dz;
@@ -334,7 +633,7 @@ function stairFlight(settings,height,run){
   const steps=settings.steps||Math.max(6,Math.round(height/360));
   return {steps,risers:2*steps,jump:height/(2*steps),going:run*.75/steps};
 }
-function drawing(M,m,i,project,selection='',dimensions=false){
+function drawing(M,m,i,project,selection='',dimensions=false,masks=[]){
   const g=document.createElementNS("http://www.w3.org/2000/svg","g");
   g.setAttribute("class","ap-drawing vp-mass");
   function add(tag,attrs,parent=g){
@@ -342,11 +641,19 @@ function drawing(M,m,i,project,selection='',dimensions=false){
     for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
     parent.append(node);return node;
   }
-  const f=generate(M,m.mesh_mm,m.storeys,m.mass)[i];
+  const f=generate(M,m.mesh_mm,m.storeys,m.mass,masks,m.plan_sample_mm)[i];
   if(!f)return g;
   const path=r=>"M"+r.map(v=>project(v).join(",")).join("L");
-  const bands=wallBands(f.shapes,m.mass,i),paint=root.VPPlan.patterns(g);
+  const shaft=m.mass.zone==="elevator";
+  const bands=wallBands(f.sourceShapes||f.shapes,shaft?{...m.mass,openFrame:false,edge:"outside"}:m.mass,i),paint=root.VPPlan.patterns(g);
   const closed=r=>path(r)+"Z";
+  if(f.sourceShapes){
+    // Clip the original walls with their stable part keys. Treating the new
+    // cut edge as a facade would close the passage into the adjacent wing.
+    const link=add("clipPath",{id:"vp-mass-link-"+(++clipSerial)});
+    add("path",{d:f.shapes.flatMap(rings).map(closed).join(" "),"clip-rule":"evenodd"},link);
+    g.setAttribute("clip-path","url(#"+link.id+")");
+  }
   const clear=bands.map(b=>closed(b.inner)).join(" ");
   add("path",{d:clear,fill:"transparent","fill-rule":"evenodd",stroke:"none"});
   const clip=add("clipPath",{id:"vp-mass-clear-"+(++clipSerial)});
@@ -355,6 +662,17 @@ function drawing(M,m,i,project,selection='',dimensions=false){
   const hatch=m.mass.construction;
   const edge={stroke:"#17222f","stroke-width":.8,"vector-effect":"non-scaling-stroke","stroke-dasharray":"none"};
   const walls=facade(bands),seams=root.VPPlan.exposedEdges(walls.map(w=>[w.points]));
+  if(m.mass.openFrame&&!shaft)for(const shape of f.shapes){
+    add("path",{d:rings(shape).map(closed).join(" "),"fill-rule":"evenodd",stroke:"#39566d","stroke-width":95,fill:"#b6d0df","fill-opacity":.08});
+    if(!m.mass.noFrame&&!f.members)
+      for(const [x,z] of shape.points)if(!f.sourceShapes||f.sourceShapes.some(s=>s.points.some(p=>dist(p,[x,z])<.1)))
+        add("path",{d:closed(rect(x-110,z-110,220,220)),fill:"#314b61"});
+  }
+  for(const {kind,a,b,width:w} of f.members||[]){
+    const [x,,z]=a;
+    if(kind==="post")add("path",{d:closed(rect(x-w/2,z-w/2,w,w)),fill:"#314b61"});
+    if(kind==="binder")add("path",{d:path([[x,z],[b[0],b[2]]]),stroke:"#39566d","stroke-width":55,"stroke-dasharray":"300 150"});
+  }
   for(const [j,w] of walls.entries()){
     const name=m.mass.hatches?.[i+":"+w.key]||hatch;
     add("path",{d:closed(w.points),fill:w.fill?root.VPPlan.patterns(g,name,w.color)(name):paint(name),stroke:"none",
@@ -396,7 +714,7 @@ function drawing(M,m,i,project,selection='',dimensions=false){
     }
   }
   const y=f.base+Math.min(1200,.45*(f.top-f.base));
-  if(m.glass_faces?.length){
+  if(!m.mass.openFrame&&m.glass_faces?.length){
     const cuts=m.glass_faces.flatMap(id=>{
       const face=m.mesh_mm.faces[id];
       if(!face)return [];
@@ -495,14 +813,46 @@ function subtractOpening(ps,op){
   }
   return outside;
 }
-function geometry(T,M,m,at,hidden=[],view={}){
+// A facade may span several floors. Subtract the insert from both wall
+// skins as well as the frame. Use exact planes for convex tilted solids.
+function envelopeCuts(T,M,mask){
+  const {mesh,lo,hi}=mask,planes=[];
+  if(mesh.faces.length<=64){
+    for(const face of mesh.faces){
+      const points=M.vertices(mesh,face),normal=M.normal(points);
+      const side=p=>dot(normal,M.sub(p,points[0]));
+      const ds=mesh.vertices.map(side);
+      if(Math.min(...ds)>=-.01)planes.push(p=>side(p)+.01);
+      else if(Math.max(...ds)<=.01)planes.push(p=>.01-side(p));
+      else {planes.length=0;break}
+    }
+    if(planes.length)return [{lo,hi,planes}];
+  }
+  // Concave prisms can include courtyards. Decompose each section into
+  // triangular prisms, leaving the space inside any inner ring untouched.
+  const ops=[],steps=mask.prism?1:Math.min(32,Math.ceil((hi-lo)/1000));
+  for(let i=0;i<steps;i++){
+    const bottom=lo+i*(hi-lo)/steps,top=lo+(i+1)*(hi-lo)/steps;
+    for(const s of mask.at((bottom+top)/2)){
+      const ps=rings(s).flat(),to2=r=>r.map(([x,z])=>new T.Vector2(x,z));
+      for(const tri of T.ShapeUtils.triangulateShape(to2(s.points),s.holes.map(to2))){
+        const loop=tri.map(i=>ps[i]),sign=Math.sign(area(loop));
+        ops.push({lo:bottom,hi:top,planes:[p=>p[1]-bottom,p=>top-p[1],
+          ...pairs(loop).map(([a,b])=>([x,,z])=>sign*((b[0]-a[0])*(z-a[1])-(b[1]-a[1])*(x-a[0])))]});
+      }
+    }
+  }
+  return ops;
+}
+function geometry(T,M,m,at,hidden=[],view={},masks=[]){
   const source=m.mesh_mm,config=m.mass,spec=m.storeys;
-  const shell=config?.edge==="inside"?skin(M,source,config.wall):source;
-  const lining=config?.edge==="outside"?skin(M,source,-config.wall):source;
-  const levels=config?generate(M,source,spec,config):[];
+  const shaft=config?.zone==="elevator";
+  const shell=!config?.openFrame&&config?.edge==="inside"?skin(M,source,config.wall):source;
+  const lining=shaft||!config?.openFrame&&config?.edge==="outside"?skin(M,source,-config.wall):source;
+  const levels=config?generate(M,source,spec,config,masks):[];
   const glass=new Set(m.glass_faces||[]),colors=new Map();
   const solid=[],panes=[],rgb=[],tints=[];
-  const frame="#334757",concrete="#c5cbd0";
+  const frame=({timber:"#a37343",concrete:"#8995a0"})[config?.construction]||"#334757",concrete="#c5cbd0";
   function tri(a,b,c,color,transparent=false){
     if(solid.length+panes.length>7500000)throw Error("Entwurf in kleinere Abschnitte gliedern.");
     if(!colors.has(color))colors.set(color,new T.Color(color).toArray());
@@ -524,18 +874,22 @@ function geometry(T,M,m,at,hidden=[],view={}){
   }
   // Slim tubular profiles follow the actual cut edges, including sloping glazing.
   function rail(a,b,width){
+    for(const segment of trimMember(M,{a,b},masks))profile(segment.a,segment.b,width);
+  }
+  function profile(a,b,width){
     if(dist(a,b)<1)return;
     const d=M.unit(M.sub(b,a)),u=M.mul(M.unit(M.cross(d,Math.abs(d[1])>.9?[1,0,0]:[0,1,0])),width/2),v=M.cross(d,u);
     const loop=[M.add(u,v),M.sub(u,v),M.mul(M.add(u,v),-1),M.sub(v,u)];
     for(const [p,q] of pairs(loop))quad(M.add(a,p),M.add(a,q),M.add(b,q),M.add(b,p),frame);
   }
-  const facadeOps=[],insideOps=new Map();
+  const facadeOps=!config?.openFrame||shaft?masks.flatMap(mask=>envelopeCuts(T,M,mask)):[];
+  const insideOps=new Map();
   let selected;
   for(const [level,f] of levels.entries()){
     if(hidden.includes(level))continue;
     const highlighted=view.part&&view.highlightLevel===level;
     if(!highlighted&&!config.partSettings&&!config.openings?.some(op=>op.level===level))continue;
-    const exterior=facade(wallBands(f.shapes,config,level),true);
+    const exterior=facade(wallBands(f.sourceShapes||f.shapes,config,level),true);
     for(const w of exterior){
       const lo=f.base+(w.removed?0:w.height??spec.rise),hi=f.top;
       if(lo>=hi)continue;
@@ -553,6 +907,8 @@ function geometry(T,M,m,at,hidden=[],view={}){
       const {wall:w,a,b,width}=op;
       const lo=f.base+op.sill,hi=Math.min(f.top-200,lo+op.height);
       if(hi<=lo)continue;
+      if(masks.length&&trimMember(M,{a:[a[0],lo,a[1]],b:[b[0],hi,b[1]]},masks)
+        .reduce((n,m)=>n+dist(m.a,m.b),0)<Math.hypot(dist(a,b),hi-lo)-.01)continue;
       const [nx,nz]=w.normal;
       const box=root.VPPlan.shadeBox({...op,normal:[-nx,-nz]},w.width,hi);
       if(box)prism(box.points,box.y,box.height,box.color);
@@ -585,7 +941,7 @@ function geometry(T,M,m,at,hidden=[],view={}){
   function selectedFace(ps){
     if(!selected)return false;
     const {normal:[nx,nz],width,a,b}=selected,L=dist(a,b);
-    const [x,y,z]=M.avg(ps);
+    const [x,y,z]=M.mul(ps.reduce(M.add,[0,0,0]),1/ps.length);
     const d=((x-a[0])*(b[0]-a[0])+(z-a[1])*(b[1]-a[1]))/(L||1);
     return y>=selected.lo&&y<=selected.hi&&d>=-width&&d<=L+width&&Math.abs((x-a[0])*nx+(z-a[1])*nz)<=width*.7;
   }
@@ -606,17 +962,43 @@ function geometry(T,M,m,at,hidden=[],view={}){
   };
   const framed=new Set();
   shell.faces.forEach((face,id)=>{
-    const pane=glass.has(id),r=M.vertices(shell,face);
+    if(config?.clearSpan||config?.noFrame)return;
+    const pane=!shaft&&glass.has(id),r=M.vertices(shell,face);
+    if(config?.openFrame&&!shaft){
+      // Follow the authored edges, including rotated and inclined volumes.
+      // Clip each post to visible storeys without changing the saved mesh.
+      for(const [i,j] of pairs(face)){
+        const key=i<j?i+":"+j:j+":"+i;
+        if(framed.has(key))continue;
+        framed.add(key);
+        let a=shell.vertices[i],b=shell.vertices[j];
+        if(a[1]>b[1])[a,b]=[b,a];
+        const dy=b[1]-a[1];
+        if(dy<.01){
+          const index=Math.max(0,Math.ceil(a[1]/spec.rise)-1);
+          if(!hidden.includes(index)){
+            const half=Math.min(90,spec.rise*.1),y=Math.max(half,Math.min(a[1],levels.at(-1).top-half));
+            rail([a[0],y,a[2]],[b[0],y,b[2]],2*half);
+          }
+        }else if(!hidden.length)rail(a,b,200);
+        else levels.forEach(({base,top},k)=>{
+          if(!hidden.includes(k)&&b[1]>base&&a[1]<top)
+            rail(lerp(a,b,Math.max(0,(base-a[1])/dy)),lerp(a,b,Math.min(1,(top-a[1])/dy)),200);
+        });
+      }
+      return;
+    }
     // The last storey's slab already closes the top. Avoid a second coplanar surface.
-    if(!pane&&levels.length&&levels.at(-1).plates.length&&r.every(p=>Math.abs(p[1]-levels.at(-1).top)<.001))return;
-    const color=pane?"#78bdd7":m.preview_color||"#e2ded7";
+    if(!pane&&levels.length&&r.every(p=>Math.abs(p[1]-levels.at(-1).top)<.001))return;
+    if(shaft&&r.every(p=>p[1]<.001))return;
+    const color=shaft?concrete:pane?"#78bdd7":m.preview_color||"#e2ded7";
     for(const t of M.triangles(shell,face))visible(M.vertices(shell,t),ps=>{
       for(let j=2;j<ps.length;j++)tri(ps[0],ps[j-1],ps[j],selectedFace(ps)?"#3984ee":color,pane);
     });
     if(!pane){
       if(config&&Math.abs(M.normal(r)[1])<.98){
         for(const t of M.triangles(shell,face))visible(M.vertices(lining,t),ps=>{
-          for(let j=2;j<ps.length;j++)tri(ps[0],ps[j],ps[j-1],"#f0e9df");
+          for(let j=2;j<ps.length;j++)tri(ps[0],ps[j],ps[j-1],shaft?concrete:"#f0e9df");
         });
       }
       return;
@@ -651,10 +1033,22 @@ function geometry(T,M,m,at,hidden=[],view={}){
       if(f.stair&&i<levels.length-1&&f.stair.every(p=>inside(s.points,p)&&!s.holes.some(q=>inside(q,p))))voids.push(f.stair);
       // A small exposed slab edge avoids coplanar strips at the facade.
       const offset=config.edge==="inside"?config.wall+20:20;
-      const rim=root.VPPlan?.insetRing(s.points,-offset)||s.points;
+      const rim=config.openFrame||f.joints?s.points:root.VPPlan?.insetRing(s.points,-offset)||s.points;
       prism(rim,f.top-slab,slab,slabColor,voids);
+      if(config.openFrame&&!shaft&&!config.noFrame&&(!f.members&&i<levels.length-1||f.joints)){
+        const width=Math.min(180,(h-slab)*.3),y=f.top-slab-width/2;
+        for(const loop of [rim,...s.holes])for(const [a,b] of pairs(loop)){
+          if(f.members||i===levels.length-1){
+            const mid=lerp(a,b,.5);
+            if(!f.joints.some(q=>boundary(q,mid)))continue;
+          }
+          profile([a[0],y,a[1]],[b[0],y,b[1]],width);
+        }
+      }
     }
-    for(const r of f.columns)if(r)prism(r,f.base,h-slab,concrete);
+    for(const {a,b,width} of f.members||[])profile(a,b,width);
+    if(f.posts)for(const post of f.posts)prism(post.r,post.base,post.height,config.openFrame?frame:concrete);
+    else for(const r of f.columns)if(r)prism(r,f.base,h-slab,config.openFrame?frame:concrete);
     for(const {a,b,gap,center,width=115,height,key} of f.solids){
       const len=dist(a,b),dx=(b[1]-a[1])*width/2/len,dz=(a[0]-b[0])*width/2/len;
       const high=Math.min(h-slab,height||h);
@@ -699,5 +1093,5 @@ function materials(T){
   return [new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.72}),
     new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.14,transparent:true,opacity:.46,depthWrite:false})];
 }
-root.VPMass={stairFlight,interiors,facade,openings,generate,wallBands,glassPanels,drawing,geometry,materials,contours,clip};
+root.VPMass={assembly,stairFlight,interiors,facade,openings,generate,wallBands,glassPanels,drawing,geometry,materials,contours,clip};
 })(globalThis);
